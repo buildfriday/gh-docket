@@ -1,0 +1,2 @@
+# LF everywhere, so a checkout on Windows can't give the bin script a CRLF shebang that breaks it on Linux and macOS.
+* text=auto eol=lf

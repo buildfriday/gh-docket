@@ -1,0 +1,108 @@
+# Architecture
+
+gh-docket has two halves. A collector keeps a SQLite mirror of one GitHub org current, and reads answer from that mirror instead of from GitHub. One process writes at a time; any number read. GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a mutation.
+
+The design rests on one rule: **a read that can't be sure says so.** Every source records when it last caught up and what went wrong, and every read reports how old its data is. When something it depends on is stale or failed, the command still answers but exits 2 and names the source. It never prints a clean empty list it can't back up.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/main.ts` | Command dispatch and the usage log line each command writes. |
+| `src/config.ts` | Config loading and defaults. An unknown key is an error. |
+| `src/token.ts` | Reads the token from a file, an env var or a command. Never argv. |
+| `src/db.ts` | A thin wrapper over `node:sqlite`. |
+| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens), `help.ts` (every command's help, tested against dispatch). |
+| `src/mirror/store.ts` | Schema, migrations, the writer and reader connections. |
+| `src/mirror/sync.ts` | One collector pass: the order of everything below. |
+| `src/mirror/github.ts` | The GitHub client: quota floor, back-off, the reader check, the mutation guard. |
+| `src/mirror/feeds.ts`, `ingest.ts` | REST list feeds and the upserts they feed. |
+| `src/mirror/detail.ts` | PR detail over GraphQL: the open-PR scan, thread resolution, detail batches. |
+| `src/mirror/board.ts` | One Projects v2 status field. |
+| `src/mirror/probes.ts`, `probe-phase.ts` | Probes: GETs that owed kinds declare. |
+| `src/mirror/reconcile.ts` | A complete read of one thread (`issue --refresh`), the only path that marks deleted comments. |
+| `src/mirror/lock.ts` | The cross-process writer lock. |
+| `src/owed/` | The owed engine: `engine.ts` (items, coverage, evidence), `kinds.ts` (the generic kinds), `query.ts` (what kinds may read), `load.ts` (packs), `join.ts` (the local join), `types.ts` (the pack contract). |
+| `tests/` | Mirrors `src/`. Every test runs against a temporary store and a fake GitHub. |
+
+## The store
+
+- **One file, WAL mode.** Readers open it read-only and see the last committed snapshot, so a sync in progress never blocks a read. Readers never write, migrate or checkpoint.
+- **One writer.** A sync holds `<store>.lock`, a separate SQLite file kept in `BEGIN IMMEDIATE` for the whole pass. Process death releases it, and a live holder is never stolen from.
+- **Schema.** `store.ts` holds the DDL for a fresh store and a `MIGRATIONS` step per version. The writer runs pending steps under the lock. A reader that finds a different schema refuses with "run gh-docket sync to migrate" rather than misreading columns.
+- **Sequence numbers.** Every change takes the next value of one store-wide sequence, and changed rows carry it. A read prints a reader token binding the store's generation (a random id made with the store), the exact query and the sequence it saw. `--since TOKEN` returns rows with a higher sequence. A token from another store, or for another query, is refused instead of answering "no changes".
+- **Upserts are no-ops when nothing a reader can see changed**, so an unchanged row keeps its sequence and never shows up as a delta. A row older than the stored one never overwrites it.
+- **Search** is a contentless FTS5 index kept by triggers on threads, comments, review comments and reviews.
+- **`source`** has one row per feed, scan or phase: cursor, last success, when it last caught up, last error. `gh-docket status` prints it, and owed's coverage reads it.
+
+## A sync pass
+
+`syncPass` (`sync.ts`) runs under the lock with a deadline (60 s by default, 20 s for a sync a read starts). Each source records its own success or error, so one failing repo or feed leaves the rest current.
+
+1. **Setup.** Honor a stored `Retry-After`. Read both quotas from `/rate_limit`, confirm `/user` is the configured `reader`, and list the org's repos (hourly). A repo that leaves the listing stops counting.
+2. **Side by side:**
+   - **Head feeds** (REST): issues, comments and review comments per repo, plus one-time seeds (every open thread, and any lists packs declare).
+   - **The board** (GraphQL): a two-day incremental pull every pass, plus an hourly full pull that removes items gone from the board.
+   - **The open-PR scan and detail** (GraphQL).
+   - **The decisive recheck** (REST): every probe answer that decides `owed.who`'s list.
+3. **Probes.** New questions first, then rechecks of older answers, within `maxProbes`.
+4. **Backfill**, only with `--backfill`: older history, then detail for closed PRs.
+
+### Feeds
+
+A feed walks forward by `updated` from its stored cursor. Every request is page 1 of `since = cursor - 1s`, so there's no deep pagination, and an item edited mid-walk moves ahead of the cursor and is read later. The cursor moves in the same transaction as the rows it covers. A page whose 100 rows all share one second is paged within that second. The walk leaves that second only once two enumerations in a row find the same ids, because an edit between page requests can shift a row into a page already read. In the steady state the request is conditional on its ETag, so a quiet repo costs a free 304.
+
+Head feeds start `seedDays` back. Backfill feeds walk older history and stop where the head feed starts. That start is one stored value per feed, so no rows fall between the two.
+
+### PR detail
+
+The REST feeds don't move when a review is dismissed or a thread is resolved, so the pass checks separately:
+
+- **The open-PR scan** reads every open PR's head, review decision, draft flag and counts (one GraphQL page for most repos; a large repo is walked from both ends until the walks meet) and compares them with the store.
+- **Thread resolution** asks, by node id, about every thread the store holds as unresolved.
+- **Detail** is read in GraphQL batches for each PR either check flags: reviews, review threads, the last 40 commits, review requests with when they were made, and closing references.
+
+A partial answer never deletes a stored fact. Only `NOT_FOUND` means a PR is gone, a capped list only adds, and a field error fails that PR's read instead of storing nulls.
+
+### Probes
+
+A probe is a GET an owed kind declares (a branch head, a compare, a comment's reactions) so that the kind itself can stay a local read with no I/O. Probes run during sync, conditional on the stored ETag. The answer is stored with its time, and so is the first valid answer ever seen. A probe names the statuses that count as answers (`ok`) and the fields it reads (`fields`); the rest of the response isn't stored.
+
+### Quota and failure
+
+All requests go through `GitHub` (`github.ts`):
+
+- A pass stops when REST or GraphQL remaining falls below `apiFloor`, which leaves the rest for anything else using the token. When only GraphQL is low, the REST work (feeds and probes) still runs.
+- `Retry-After`, a 429, an exhausted quota and a secondary rate limit are back-offs: the time is stored, and passes don't start until it passes.
+- A GraphQL query that looks like a mutation is refused before it is sent.
+- The pass's deadline aborts requests in flight; a source cut short records that it didn't catch up.
+
+## Reads
+
+- **Freshness.** A read whose mirror is older than `freshnessMs` (5 minutes) runs one bounded pass first (`fresh.ts`). If many readers find it stale at once, each waits for the lock, looks again and does nothing if another just synced. If the pass can't run (lock, quota, error), the read answers from what it has and says how old that is. Run `gh-docket sync` on a schedule and reads never need to.
+- **Exit codes.** `0` current and complete; `2` answered, but stale or incomplete, and the output says what; `1` error.
+- `issue` and `card` read one thread and what links to it. `search` uses the FTS index. `sql` runs one read-only `SELECT`. `status` prints every source. `stats` summarizes the usage log.
+
+## owed
+
+`owed` answers one question: what are people on GitHub waiting on this person for? It is computed fresh on every call from the mirror, with nothing cached between calls.
+
+- **Kinds** produce items. Three are generic: unanswered mentions, review rounds to answer, and requested reviews. Packs add more (`docs/packs.md`). A kind gets a read-only `Query` and returns drafts, and it never does I/O.
+- **One snapshot.** All kinds, and every person in `--team`, read one transaction. Reads are memoized across kinds and people and frozen, so a kind that sorts a shared list in place throws instead of reordering the next one's.
+- **Sections.** `owed` (do it), `unknown` (can't tell yet, for example a probe never answered), and `backlog` (past a window such as `reviewDays`, listed with its date).
+- **One item per piece of feedback.** Items in one `family` (a comment, a review) collapse to the highest-priority kind, and an item can `claim` other families. A live item always beats a backlog one.
+- **Coverage** checks every source the kinds rest on, for every repo that counts: feeds caught up within `freshnessMs`, one-time seeds finished, readable repos, the board's last full pull under 3 hours old, the scan and detail for repos with open PRs.
+- **Evidence.** Every probe answer a kind reads, whether it lists an item or keeps one off the list, is evidence. Its age counts. The scheduled pass rechecks `owed.who`'s evidence every time, and a read whose evidence is older than `freshnessMs` runs a probes-only pass first. An item resting on an answer that is still too old is marked STALE, and `owed` exits 2.
+- **The local join** is an optional command that adds facts only one machine knows (a local branch, a session's state) beside each item. It can't change an answer, and a failed join never fails `owed`.
+
+## Invariants
+
+These are what the tests defend. A change that breaks one needs a very good reason and a new test.
+
+- GitHub is read-only.
+- One writer at a time. Readers never write.
+- A partial or failed answer never deletes a stored fact.
+- A cursor moves only in the transaction that stores its rows.
+- A read that can't be sure exits 2 and names why.
+- Unchanged data produces no new sequence numbers, so `--since` deltas are exact.
+- Organization-specific rules live in packs, not in `src/`.

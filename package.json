@@ -1,0 +1,39 @@
+{
+  "name": "gh-docket",
+  "version": "0.1.0",
+  "description": "What people on GitHub are waiting on you for, answered in two seconds from a local mirror of your org",
+  "type": "module",
+  "bin": {
+    "gh-docket": "bin/gh-docket.js"
+  },
+  "files": [
+    "bin/",
+    "dist/gh-docket.mjs",
+    "docs/",
+    "examples/",
+    "ARCHITECTURE.md"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsx src/main.ts",
+    "prepack": "npm run typecheck && npm test && npm run build"
+  },
+  "keywords": ["github", "cli", "code-review", "pull-requests", "mentions", "sqlite", "mirror"],
+  "repository": "buildfriday/gh-docket",
+  "homepage": "https://github.com/buildfriday/gh-docket#readme",
+  "bugs": "https://github.com/buildfriday/gh-docket/issues",
+  "author": "Chris Hynes",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.27.3",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

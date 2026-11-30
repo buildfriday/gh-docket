@@ -1,0 +1,110 @@
+import { loadConfig } from './config.js';
+import type { Config } from './config.js';
+import { makeRun, logUsage, parseFlags, flag } from './cli/common.js';
+import type { Run } from './cli/common.js';
+import { status } from './cli/status.js';
+import { syncPass } from './mirror/sync.js';
+import type { SyncReport } from './mirror/sync.js';
+import { HELP, COMMANDS, helpFor } from './cli/help.js';
+
+export { HELP };
+
+export function printSync(run: Run, r: SyncReport): void {
+  if (r.skipped) { run.write(`sync skipped: ${r.skipped}`); return; }
+  const outcome = `${r.ok ? 'ok' : 'stopped'}${r.stoppedBy ? ` (${r.stoppedBy})` : ''}`;
+  const board = r.board ? `, board ${r.board}` : '';
+  const backfill = r.backfillDone === null ? '' : r.backfillDone ? ', backfill complete' : ', backfill continuing';
+  const work = `${r.repos} repos, ${r.rows} rows read, ${r.changed} changed, ${r.detail} PR details, ${r.probes} probes${board}${backfill}`;
+  const cost = `${r.apiCalls} calls in ${(r.elapsedMs / 1000).toFixed(1)}s; quota REST ${r.rest ?? '?'} · GraphQL ${r.graphql ?? '?'}`;
+  const notes = `${r.error ? `\n  ${r.error}` : ''}${r.retryAt ? `\n  retry after ${r.retryAt}` : ''}`;
+  run.write(`sync ${outcome}: ${work}; ${cost}${notes}`);
+}
+
+async function dispatch(config: Config, args: string[], run: Run): Promise<number> {
+  const [cmd, ...rest] = args;
+  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team']);
+  switch (cmd) {
+    case 'status': return status(config, run, f.flags.has('json'));
+    case 'sync': {
+      const budget = Number(flag(f, 'budget') ?? 60) * 1000;
+      const r = await syncPass(config, { budgetMs: budget, waitMs: Math.min(budget, 30_000), backfill: f.flags.has('backfill'),
+        // Run on a schedule, a sync keeps the configured person's list ready, so their reads never recheck.
+        warmFor: config.owed.who, repos: flag(f, 'repo')?.split(','), log: line => process.stderr.write(line + '\n') });
+      run.apiCalls += r.apiCalls;
+      run.pass = { stoppedBy: r.stoppedBy, rest: r.rest, graphql: r.graphql };
+      if (f.flags.has('json')) run.write(JSON.stringify(r)); else printSync(run, r);
+      return r.ok && !r.stoppedBy ? 0 : r.ok || r.stoppedBy === 'lock' || r.stoppedBy === 'quota' || r.stoppedBy === 'backoff' ? 2 : 1;
+    }
+    case 'backfill': {
+      const { backfill } = await import('./cli/backfill.js');
+      return backfill(config, run, { loop: f.flags.has('loop'), seconds: Number(flag(f, 'budget') ?? 4) });
+    }
+    case 'owed': {
+      const { owed } = await import('./cli/owed.js');
+      return owed(config, run, {
+        who: flag(f, 'who'), json: f.flags.has('json'), noSync: f.flags.has('no-sync'),
+        all: f.flags.has('all'), team: f.flags.has('team'),
+      });
+    }
+    case 'card': {
+      const { card } = await import('./cli/card.js');
+      return card(config, run, {
+        target: f.positional[0], json: f.flags.has('json'), since: flag(f, 'since'), noSync: f.flags.has('no-sync'),
+      });
+    }
+    case 'issue': {
+      const { issue } = await import('./cli/issue.js');
+      return issue(config, run, {
+        target: f.positional[0], comments: f.flags.has('comments'), since: flag(f, 'since'),
+        refresh: f.flags.has('refresh'), force: f.flags.has('force'),
+      });
+    }
+    case 'search': {
+      const { search } = await import('./cli/search.js');
+      return search(config, run, {
+        text: f.positional.join(' '), json: f.flags.has('json'), limit: Number(flag(f, 'limit') ?? 20), repo: flag(f, 'repo') ?? undefined,
+      });
+    }
+    case 'stats': {
+      const { stats } = await import('./cli/stats.js');
+      return stats(config, run, { json: f.flags.has('json'), days: Number(flag(f, 'days') ?? 0) });
+    }
+    case 'sql': {
+      const { sql } = await import('./cli/sql.js');
+      return sql(config, run, f.positional.join(' '));
+    }
+    default:
+      run.write(`Unknown command: ${cmd}\n\n${HELP}`);
+      return 1;
+  }
+}
+
+export async function main(args: string[], write = (text: string) => { process.stdout.write(text + '\n'); }): Promise<number> {
+  // Help never runs the command: `gh-docket owed --help` must not sync.
+  const asksHelp = args.includes('--help') || args.includes('-h') || args[0] === 'help';
+  if (args.length === 0 || asksHelp) {
+    const named = COMMANDS.find(c => c.name === (args[0] === 'help' ? args[1] : args[0]));
+    write(named ? helpFor(named) : HELP);
+    return 0;
+  }
+  const started = performance.now();
+  const run = makeRun(write);
+  let config: Config | undefined;
+  let code = 1;
+  try {
+    config = loadConfig();
+    code = await dispatch(config, args, run);
+  } catch (e) {
+    run.write(`gh-docket: ${e instanceof Error ? e.message : String(e)}`);
+    code = 1;
+  } finally {
+    if (config) logUsage(config, {
+      cmd: args[0], ms: Math.round(performance.now() - started), bytes: run.bytes, dataAgeMs: run.dataAgeMs,
+      apiCalls: run.apiCalls, exit: code, ...(run.pass ? { pass: run.pass } : {}),
+    });
+  }
+  return code;
+}
+
+const entry = process.argv[1] ?? '';
+if (/main\.(ts|js|mjs)$|gh-docket\.mjs$/.test(entry)) main(process.argv.slice(2)).then(code => { process.exitCode = code; });

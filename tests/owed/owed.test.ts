@@ -1,0 +1,426 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Mirror } from '../../src/mirror/store.js';
+import { loadConfig, resolveConfig } from '../../src/config.js';
+import { computeOwed, computeTeam } from '../../src/owed/engine.js';
+import { genericKinds } from '../../src/owed/kinds.js';
+import type { Loaded } from '../../src/owed/load.js';
+import { owed } from '../../src/cli/owed.js';
+import { makeRun } from '../../src/cli/common.js';
+
+const REPO = 'acme/widgets';
+const NOW = Date.parse('2026-06-10T12:00:00Z');
+const T = (day: number, hour = 12) => new Date(Date.UTC(2026, 5, day, hour)).toISOString().replace('.000Z', 'Z');
+const loaded: Loaded = { kinds: genericKinds, seeds: [], agents: { 'dev-a': ['agent-a'] }, bots: ['ci-bot'], packs: [], errors: [] };
+
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
+function store(file?: string) {
+  if (!file) { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-')); dirs.push(d); file = path.join(d, 'github.sqlite'); }
+  const m = Mirror.writer(file);
+  m.run('INSERT INTO repo (name, readable, seen_at) VALUES (?,1,?)', REPO, T(1));
+  const sources = ['issues', 'comments', 'review_comments'].map(f => `${f}:${REPO}`).concat(['threads', `scan:${REPO}`, `detail:${REPO}`, 'probes']);
+  for (const key of sources) m.run('INSERT INTO source (key, caught_up_at, last_success) VALUES (?,?,?)', key, new Date(NOW - 60_000).toISOString(), T(10));
+  m.run('INSERT INTO source (key, done) VALUES (?,1)', `open:${REPO}`);
+  return m;
+}
+function pr(m: Mirror, number: number, author: string, head: string) {
+  m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,1,'open',?,?,?,?,?,?)`,
+    REPO, number, number, `PR ${number}`, author, T(1), T(9), `https://github.com/${REPO}/pull/${number}`, m.next());
+  m.run(`INSERT INTO pull (repo, number, author, head_sha, draft, state, merged, detail_at, seq) VALUES (?,?,?,?,0,'OPEN',0,?,?)`, REPO, number, author, head, T(10), m.next());
+}
+function commit(m: Mirror, number: number, oid: string, position: number, author: string, at: string, parents = 1) {
+  m.run('INSERT INTO pr_commit VALUES (?,?,?,?,?,?,?,?,?)', REPO, number, oid, position, author, at, at, parents, `commit ${oid}`);
+}
+function review(m: Mirror, number: number, id: number, author: string, state: string, oid: string, at: string, body = 'Please change this') {
+  m.run('INSERT INTO review (id, repo, number, author, state, body, commit_oid, submitted_at, html_url, seq) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    id, REPO, number, author, state, body, oid, at, `https://github.com/${REPO}/pull/${number}#pullrequestreview-${id}`, m.next());
+}
+function comment(m: Mirror, number: number, id: number, author: string, body: string, at: string) {
+  m.run('INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,?,?,?,?,?,?,?,?)',
+    id, REPO, number, author, body, at, at, `https://github.com/${REPO}/issues/${number}#issuecomment-${id}`, m.next());
+}
+const owedIds = (m: Mirror) => computeOwed(m, loadConfig(), loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
+
+describe('review round', () => {
+  it('stays open after a merge-only push and closes on our next real commit, by commit order not date', () => {
+    const m = store();
+    pr(m, 10, 'dev-a', 'c1');
+    commit(m, 10, 'c1', 1, 'dev-a', T(2));
+    review(m, 10, 501, 'rev-b', 'CHANGES_REQUESTED', 'c1', T(3));
+    expect(owedIds(m)).toEqual(['review-round:10:501']);
+
+    commit(m, 10, 'm1', 2, 'dev-a', T(4), 2);
+    m.run('UPDATE pull SET head_sha=? WHERE number=10', 'm1');
+    expect(owedIds(m)).toEqual(['review-round:10:501']);
+
+    // Committed before the review was submitted, pushed after it: dated earlier, ordered later.
+    commit(m, 10, 'c2', 3, 'agent-a', T(2, 18));
+    m.run('UPDATE pull SET head_sha=? WHERE number=10', 'c2');
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+
+  it('never opens on an approval, on a bot review or on our own review', () => {
+    const m = store();
+    pr(m, 11, 'dev-a', 'c1');
+    commit(m, 11, 'c1', 1, 'dev-a', T(2));
+    review(m, 11, 601, 'rev-b', 'APPROVED', 'c1', T(3), 'Looks good, one nit');
+    review(m, 11, 602, 'ci-bot', 'CHANGES_REQUESTED', 'c1', T(3));
+    review(m, 11, 603, 'agent-a', 'COMMENTED', 'c1', T(3));
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+
+  it('closes on our reply after the review, but not on one before it', () => {
+    const m = store();
+    pr(m, 12, 'dev-a', 'c1');
+    commit(m, 12, 'c1', 1, 'dev-a', T(2));
+    comment(m, 12, 701, 'dev-a', 'Ready for review', T(2, 13));
+    review(m, 12, 702, 'rev-b', 'CHANGES_REQUESTED', 'c1', T(3));
+    expect(owedIds(m)).toEqual(['review-round:12:702']);
+    comment(m, 12, 703, 'agent-a', 'Done in the next push', T(4));
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+});
+
+describe('rule edges', () => {
+  it('lists an inline review comment that names us once, as the review, not also as a mention', () => {
+    const m = store();
+    pr(m, 60, 'dev-a', 'c1');
+    commit(m, 60, 'c1', 1, 'dev-a', T(2));
+    review(m, 60, 6001, 'rev-b', 'COMMENTED', 'c1', T(3), '');
+    m.run(`INSERT INTO review_comment (id, repo, number, review_id, path, author, body, created_at, updated_at, html_url, seq) VALUES (6002,?,60,6001,'a.ts','rev-b','@dev-a why this?',?,?,'u',?)`, REPO, T(3), T(3), m.next());
+    m.run(`INSERT INTO review_thread (node_id, repo, number, resolved, outdated, path, first_comment_id, seq) VALUES ('rt1',?,60,0,0,'a.ts',6002,?)`, REPO, m.next());
+    expect(owedIds(m)).toEqual(['review-round:60:6001']);
+    m.close();
+  });
+
+  it('keeps an ask made after the close, and drops only a remark made as it closed', () => {
+    const m = store();
+    const closed = T(5);
+    const after = (s: number) => new Date(Date.parse(closed) + s * 1000).toISOString().replace('.000Z', 'Z');
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, closed_at, html_url, seq) VALUES (?,70,70,0,'closed','Card','rev-b',?,?,?,'u',?)`, REPO, T(1), after(60), closed, m.next());
+    comment(m, 70, 7001, 'rev-b', 'Closing, thanks @dev-a', after(2));
+    comment(m, 70, 7002, 'rev-b', '@dev-a can you check the boxes off up top?', after(36));
+    expect(owedIds(m)).toEqual(['unanswered-mention:70:7002']);
+    m.close();
+  });
+
+  it('does not take a commit GitHub matched to no account as our answer to a review', () => {
+    const m = store();
+    pr(m, 80, 'dev-a', 'c2');
+    commit(m, 80, 'c1', 1, 'dev-a', T(2));
+    review(m, 80, 8001, 'rev-b', 'CHANGES_REQUESTED', 'c1', T(3));
+    m.run('INSERT INTO pr_commit VALUES (?,80,?,2,NULL,?,?,1,?)', REPO, 'c2', T(4), T(4), 'commit c2');
+    expect(owedIds(m)).toEqual(['review-round:80:8001']);
+    m.close();
+  });
+});
+
+describe('review window', () => {
+  it('lists a review round past the window in the backlog, and one inside it as owed', () => {
+    const m = store();
+    const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString().replace('.000Z', 'Z');
+    for (const [number, days] of [[14, 89], [15, 91]]) {
+      pr(m, number, 'dev-a', 'c1');
+      commit(m, number, 'c1', 1, 'dev-a', daysAgo(days + 1));
+      review(m, number, 1000 + number, 'rev-b', 'CHANGES_REQUESTED', 'c1', daysAgo(days));
+    }
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => i.number)).toEqual([14]);
+    expect(r.backlog.map(i => i.number)).toEqual([15]);
+    expect(r.backlog[0].why).toMatch(new RegExp(`^from ${daysAgo(91).slice(0, 10)}, past the 90-day review window: rev-b changes requested`));
+    m.close();
+  });
+});
+
+describe('review request window', () => {
+  it('dates a request from the latest request to us: a re-request on an old PR is owed, an old request is backlog', () => {
+    const m = store();
+    const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString().replace('.000Z', 'Z');
+    // Three PRs opened 300 days ago: asked 200 days ago, re-asked 2 days ago, and asked at a time the mirror doesn't know.
+    for (const [number, asked] of [[16, daysAgo(200)], [17, daysAgo(2)], [18, '']] as const) {
+      pr(m, number, 'rev-b', 'c1');
+      m.run('UPDATE thread SET created_at=? WHERE number=?', daysAgo(300), number);
+      m.run("INSERT INTO review_request (repo, number, reviewer, requested_at) VALUES (?,?,'dev-a',?)", REPO, number, asked);
+    }
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => `${i.kind}:${i.number}`)).toEqual(['review-requested:17']);
+    expect(r.backlog.map(i => [i.number, i.openedAt])).toEqual([[18, daysAgo(300)], [16, daysAgo(200)]]);
+    expect(r.backlog[1].why).toBe(`from ${daysAgo(200).slice(0, 10)}, past the 90-day review window: dev-a requested by rev-b`);
+    m.close();
+  });
+});
+
+describe('card comment on our PR', () => {
+  it('is answered on its own card or the PR, not by our note on another card or a routine merge note', () => {
+    const m = store();
+    const config = resolveConfig({ ...loadConfig(), owed: { ...loadConfig().owed, notReplyPatterns: ['^Merged `[^`]+` into `'] } });
+    const ids = () => computeOwed(m, config, loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
+    pr(m, 30, 'agent-a', 'c1');
+    commit(m, 30, 'c1', 1, 'agent-a', T(2));
+    for (const card of [31, 32]) {
+      m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,0,'open','Card',?,?,?,?,?)`,
+        REPO, card, card, 'dev-a', T(1), T(9), `https://github.com/${REPO}/issues/${card}`, m.next());
+      m.run(`INSERT INTO link VALUES (?,30,?,?,'closing')`, REPO, REPO, card);
+    }
+    comment(m, 31, 901, 'rev-b', '@dev-a a few nits on the PR', T(3));
+    comment(m, 32, 902, 'agent-a', 'Steps to reproduce on a dev environment', T(4));
+    comment(m, 31, 903, 'agent-a', 'Merged `main` into `30-branch` (3 commits, 0 conflict files).', T(5));
+    expect(ids()).toEqual(['review-round:30:901']);
+    comment(m, 31, 904, 'agent-a', '@rev-b fixed both nits', T(6));
+    expect(ids()).toEqual([]);
+    m.close();
+  });
+
+  const card = (m: Mirror, prNumber: number, number: number) => {
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,0,'open','Card','dev-a',?,?,?,?)`,
+      REPO, number, number, T(1), T(9), `https://github.com/${REPO}/issues/${number}`, m.next());
+    m.run(`INSERT INTO link VALUES (?,?,?,?,'closing')`, REPO, prNumber, REPO, number);
+  };
+
+  it('is answered by its card closing after it, and a comment after the close is a new ask', () => {
+    const m = store();
+    pr(m, 33, 'agent-a', 'c1');
+    commit(m, 33, 'c1', 1, 'agent-a', T(2));
+    card(m, 33, 34);
+    comment(m, 34, 911, 'rev-b', '@dev-a the test-branch merge fails on this branch', T(3));
+    expect(owedIds(m)).toEqual(['review-round:33:911']);
+    m.run(`UPDATE thread SET state='closed', closed_at=? WHERE number=34`, T(4));
+    expect(owedIds(m)).toEqual([]);
+    comment(m, 34, 912, 'rev-b', '@dev-a one more: is the patch built?', T(5));
+    expect(owedIds(m)).toEqual(['review-round:33:912']);
+    m.close();
+  });
+
+  it("lists a reviewer's fresh card comment on its own when their round is past the window, not inside the old round", () => {
+    const m = store();
+    const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString().replace('.000Z', 'Z');
+    pr(m, 35, 'dev-a', 'c1');
+    commit(m, 35, 'c1', 1, 'dev-a', daysAgo(100));
+    review(m, 35, 3501, 'rev-b', 'CHANGES_REQUESTED', 'c1', daysAgo(95));
+    card(m, 35, 36);
+    comment(m, 36, 3502, 'rev-b', '@dev-a are we still shipping this?', daysAgo(1));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => `${i.kind}:${i.number}:${i.eventId}`)).toEqual(['review-round:35:3502']);
+    expect(r.backlog.map(i => i.eventId)).toEqual([3501]);
+    m.close();
+  });
+});
+
+describe('one item per family', () => {
+  it('never lets a backlog item hide a live one, by out-ranking it in its family or by claiming it', () => {
+    const m = store();
+    const draft = (eventId: string, family: string, claims?: string[]) =>
+      ({ repo: REPO, number: 1, eventId, title: 't', openedBy: 'rev-b', openedAt: T(2), url: 'u', why: eventId, family, claims });
+    const kind = (id: string, section: 'owed' | 'backlog', priority: number, drafts: ReturnType<typeof draft>[]) =>
+      ({ id, title: id, next: 'look', section, priority, needs: [], run: () => drafts });
+    const kinds = [
+      kind('old-round', 'backlog', 5, [draft('old-claims-f2', 'f1', ['f2']), draft('old-in-f3', 'f3')]),
+      kind('fresh-ask', 'owed', 0, [draft('ask-f2', 'f2'), draft('ask-f3', 'f3')]),
+    ];
+    const r = computeOwed(m, loadConfig(), { ...loaded, kinds }, 'dev-a', NOW);
+    expect(r.owed.map(i => i.eventId).sort()).toEqual(['ask-f2', 'ask-f3']);
+    expect(r.backlog.map(i => i.eventId)).toEqual(['old-claims-f2']);
+    m.close();
+  });
+});
+
+describe('unanswered mention', () => {
+  it('ignores a quoted mention and closes on our reaction, but not on our 👀 ("on it")', () => {
+    const m = store();
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,20,20,0,'open','Card',?,?,?,?,?)`,
+      REPO, 'rev-b', T(1), T(9), `https://github.com/${REPO}/issues/20`, m.next());
+    comment(m, 20, 801, 'rev-b', '> @dev-a said this earlier\n\nAgreed with the above.', T(8));
+    comment(m, 20, 802, 'rev-b', '@dev-a which option do you want?', T(9));
+    expect(owedIds(m)).toEqual(['unanswered-mention:20:802']);
+    m.run(`INSERT INTO probe (key, path, status, data, fetched_at) VALUES (?,?,200,?,?)`, 'reactions:comment:802', `repos/${REPO}/issues/comments/802/reactions`,
+      JSON.stringify([{ content: 'eyes', user: { login: 'agent-a' } }]), T(10));
+    expect(owedIds(m)).toEqual(['unanswered-mention:20:802']);
+    m.run(`UPDATE probe SET data=? WHERE key='reactions:comment:802'`, JSON.stringify([{ content: 'eyes', user: { login: 'agent-a' } }, { content: '+1', user: { login: 'agent-a' } }]));
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+
+  it('is answered by the thread closing after it, but a mention after the close is a new ask', () => {
+    const m = store();
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, closed_at, html_url, seq) VALUES (?,21,21,0,'closed','Card',?,?,?,?,?,?)`,
+      REPO, 'rev-b', T(1), T(9), T(5), `https://github.com/${REPO}/issues/21`, m.next());
+    comment(m, 21, 811, 'rev-b', '@dev-a should we finish this card off?', T(4));
+    comment(m, 21, 812, 'rev-b', 'LGTM, closing. @dev-a fyi', T(5));
+    comment(m, 21, 813, 'rev-b', '@dev-a please open a follow-up card', T(7));
+    expect(owedIds(m)).toEqual(['unanswered-mention:21:813']);
+    m.close();
+  });
+});
+
+describe('local join', () => {
+  it("shows the join's summary beside an item, and a failing join never changes the answer", async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-join-')); dirs.push(d);
+    const base = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), owed: { ...loadConfig().owed, who: 'dev-a', packs: [] } });
+    const m = store(base.store);
+    m.run('UPDATE source SET caught_up_at=?', new Date().toISOString());
+    // The CLI reads the real clock, so the review is a day old by it.
+    const recent = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString().replace(/.d{3}Z$/, 'Z');
+    pr(m, 40, 'dev-a', 'c1');
+    commit(m, 40, 'c1', 1, 'dev-a', recent(48));
+    review(m, 40, 990, 'rev-b', 'CHANGES_REQUESTED', 'c1', recent(24));
+    m.close();
+    const ask = async (localJoin: string[]) => {
+      const out: string[] = [];
+      const code = await owed({ ...base, localJoin }, makeRun(t => out.push(t)), { json: false, noSync: true, all: false });
+      return { code, text: out.join('\n') };
+    };
+    const echo = `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const {cards}=JSON.parse(s);process.stdout.write(JSON.stringify({[cards[0]]:{summary:'wt-40 · 2 unpushed'}}))})`;
+    const good = await ask([process.execPath, '-e', echo]);
+    expect(good.code).toBe(0);
+    expect(good.text).toContain('· wt-40 · 2 unpushed');
+    const bad = await ask([process.execPath, '-e', 'process.exit(3)']);
+    expect(bad.code).toBe(0);
+    expect(bad.text).toContain('local join exited 3');
+    expect(bad.text).toContain('rev-b changes requested');
+  });
+});
+
+describe('answers that keep an item off the list', () => {
+  it('count toward coverage too: a day-old reaction answer hiding a mention makes owed incomplete', () => {
+    const m = store();
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,22,22,0,'open','Card',?,?,?,?,?)`,
+      REPO, 'rev-b', T(1), T(9), `https://github.com/${REPO}/issues/22`, m.next());
+    comment(m, 22, 803, 'rev-b', '@dev-a can you confirm?', T(9));
+    const answer = (msAgo: number) => m.run(`INSERT INTO probe (key, path, status, data, fetched_at) VALUES (?,?,200,?,?) ON CONFLICT(key) DO UPDATE SET fetched_at=excluded.fetched_at`,
+      'reactions:comment:803', `repos/${REPO}/issues/comments/803/reactions`, JSON.stringify([{ content: '+1', user: { login: 'agent-a' } }]), new Date(NOW - msAgo).toISOString());
+    answer(86_400_000);
+    let r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed).toEqual([]);
+    expect(r.coverage.ok).toBe(false);
+    expect(r.coverage.problems).toEqual(['stale evidence: 1 answer keeping items off the list is up to 1440m old (reactions:comment:803)']);
+    answer(60_000);
+    r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.coverage.ok).toBe(true);
+    m.close();
+  });
+});
+
+describe('answers behind a listed item', () => {
+  it('count toward the age owed prints, and an old one marks the item and exits 2', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-answer-')); dirs.push(d);
+    const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), owed: { ...loadConfig().owed, who: 'dev-a', packs: [] } });
+    const m = store(config.store);
+    const now = Date.now();
+    const iso = (msAgo: number) => new Date(now - msAgo).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    m.run('UPDATE source SET caught_up_at=?', iso(15_000));
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,20,20,0,'open','Card',?,?,?,?,?)`,
+      REPO, 'rev-b', iso(86_400_000), iso(3_600_000), `https://github.com/${REPO}/issues/20`, m.next());
+    m.run('INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,?,?,?,?,?,?,?,?)',
+      802, REPO, 20, 'rev-b', '@dev-a which option do you want?', iso(3_600_000), iso(3_600_000), `https://github.com/${REPO}/issues/20#issuecomment-802`, m.next());
+    // The reaction check that keeps this mention listed was answered 29 minutes ago.
+    m.run('INSERT INTO probe (key, path, status, data, fetched_at) VALUES (?,?,200,?,?)', 'reactions:comment:802', `repos/${REPO}/issues/comments/802/reactions`, '[]', iso(29 * 60_000));
+    m.close();
+    const ask = async () => {
+      const out: string[] = [];
+      const code = await owed(config, makeRun(t => out.push(t)), { json: false, noSync: true, all: false });
+      return { code, text: out.join('\n') };
+    };
+    const old = await ask();
+    expect(old.code).toBe(2);
+    expect(old.text).toMatch(/owes 1 · data 29m old/);
+    expect(old.text).toContain(`INCOMPLETE stale answers: ${REPO}#20 (29m old)`);
+    expect(old.text).toMatch(/#20 .*\n.*\n\s+STALE: the GitHub answer this rests on is 29m old/);
+
+    const w = Mirror.writer(config.store);
+    w.run('UPDATE probe SET fetched_at=?', new Date(Date.now() - 60_000).toISOString());
+    w.close();
+    const fresh = await ask();
+    expect(fresh.code).toBe(0);
+    // The answer's age (about 60 s), not the feeds' 15 s.
+    expect(fresh.text).toMatch(/owes 1 · data 6[0-3]s old/);
+    expect(fresh.text).not.toContain('STALE');
+  });
+});
+
+describe('team', () => {
+  it('gives each person exactly what asking about them alone gives, though the reads are shared', () => {
+    const m = store();
+    pr(m, 50, 'dev-a', 'c1');
+    commit(m, 50, 'c1', 1, 'dev-a', T(2));
+    review(m, 50, 5001, 'rev-b', 'CHANGES_REQUESTED', 'c1', T(3));
+    m.run("INSERT INTO review_request (repo, number, reviewer) VALUES (?,50,'rev-c')", REPO);
+    comment(m, 50, 5002, 'rev-c', '@dev-a @rev-b one question each', T(4));
+    const people = ['dev-a', 'rev-b', 'rev-c'];
+    const ids = (r: ReturnType<typeof computeOwed>) => [...r.owed, ...r.unknown].map(i => `${i.kind}:${i.number}:${i.eventId}`);
+    const alone = people.map(p => ids(computeOwed(m, loadConfig(), loaded, p, NOW)));
+    // Three people who owe three different things on one PR, so a read shared wrongly shows up as a wrong list.
+    expect(alone).toEqual([['review-round:50:5001', 'unanswered-mention:50:5002'], ['unanswered-mention:50:5002'], ['review-requested:50:requested']]);
+    expect(computeTeam(m, loadConfig(), loaded, people, NOW).map(ids)).toEqual(alone);
+    m.close();
+  });
+
+  it('a kind that sorts a shared read in place fails loudly instead of reordering the next person\'s', () => {
+    const m = store();
+    comment(m, 50, 5002, 'rev-c', '@dev-a first', T(4));
+    comment(m, 50, 5003, 'rev-c', '@dev-a second', T(5));
+    const sorter = { id: 'sorter', title: 'Sorts in place', next: 'nothing', run(q: Parameters<typeof genericKinds[number]['run']>[0]) { q.comments(REPO, 50).sort((a, b) => b.id - a.id); return []; } };
+    const [r] = computeTeam(m, loadConfig(), { ...loaded, kinds: [sorter, ...genericKinds] }, ['dev-a'], NOW);
+    expect(r.errors.join(' ')).toMatch(/sorter/);
+    m.close();
+  });
+});
+
+describe('one snapshot', () => {
+  it('judges coverage on the same commit the kinds read, not one a sync lands mid-answer', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-snap-')); dirs.push(d);
+    const file = path.join(d, 'github.sqlite');
+    const m = store(file);
+    m.run('UPDATE source SET caught_up_at=?', new Date(NOW - 3_600_000).toISOString());
+    const landsMidAnswer = {
+      id: 'reader', title: 'Reads, then a sync commits', next: 'nothing',
+      run(q: Parameters<typeof genericKinds[number]['run']>[0]) {
+        q.threads();
+        const sync = Mirror.writer(file);
+        sync.run('UPDATE source SET caught_up_at=?', new Date(NOW).toISOString());
+        sync.close();
+        return [];
+      },
+    };
+    const r = computeOwed(m, loadConfig(), { ...loaded, kinds: [landsMidAnswer, ...genericKinds] }, 'dev-a', NOW);
+    expect(r.coverage.ok).toBe(false);
+    expect(r.coverage.dataAgeMs).toBe(3_600_000);
+    m.close();
+  });
+});
+
+describe('coverage', () => {
+  it('fails on a repo that turned unreadable and on a one-time seed that never finished', () => {
+    const m = store();
+    const cov = () => computeOwed(m, loadConfig(), loaded, 'dev-a', NOW).coverage;
+    expect(cov().ok).toBe(true);
+    // Readable once: its rows are still in the mirror for the kinds to read.
+    m.run('INSERT INTO repo (name, readable, error, seen_at) VALUES (?,0,?,?)', 'acme/gadgets', 'issues:acme/gadgets: HTTP 403', T(1));
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES ('acme/gadgets',1,9001,0,'open','Card','rev-b',?,?,'u',?)`, T(1), T(2), m.next());
+    expect(cov().problems).toEqual(['failed: repo:acme/gadgets (issues:acme/gadgets: HTTP 403)']);
+    m.run("UPDATE repo SET readable=1, error=NULL WHERE name='acme/gadgets'");
+    for (const key of ['issues', 'comments', 'review_comments'].map(f => `${f}:acme/gadgets`)) m.run('INSERT INTO source (key, caught_up_at) VALUES (?,?)', key, new Date(NOW - 60_000).toISOString());
+    m.run('INSERT INTO source (key, done, cursor) VALUES (?,0,?)', 'open:acme/gadgets', '2026-03-01T00:00:00Z');
+    expect(cov().problems).toEqual(['seeding: open:acme/gadgets (not finished)']);
+    m.close();
+  });
+
+  it('exits 2 and names the source instead of printing a clean empty list when a source is stale', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-cli-')); dirs.push(d);
+    const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), owed: { ...loadConfig().owed, who: 'dev-a', packs: [] } });
+    const m = store(config.store);
+    // The CLI reads the real clock: every source current except one.
+    m.run('UPDATE source SET caught_up_at=?', new Date().toISOString());
+    m.run('UPDATE source SET caught_up_at=? WHERE key=?', '2026-01-01T00:00:00Z', `comments:${REPO}`);
+    m.close();
+    const out: string[] = [];
+    const code = await owed(config, makeRun(t => out.push(t)), { json: false, noSync: true, all: false });
+    expect(code).toBe(2);
+    expect(out.join('\n')).toContain(`INCOMPLETE stale: comments:${REPO}`);
+  });
+});

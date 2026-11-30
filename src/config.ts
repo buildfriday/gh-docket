@@ -1,0 +1,125 @@
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+/** Where the GitHub token comes from. Never argv: a file (optionally a JSON field), an env var, or a command. */
+export interface TokenSource { file?: string; field?: string; env?: string; command?: string[] }
+
+export interface Config {
+  /** The mirror database. */
+  store: string;
+  /** The org whose repositories are mirrored. */
+  org: string;
+  /** Explicit repo names (without owner), or "all" for every repo the token can read. */
+  repos: string[] | 'all';
+  exclude: string[];
+  /** The login GitHub's /user must return before any read is published. */
+  reader: string;
+  token: TokenSource;
+  /** Stop a pass when REST or GraphQL remaining drops below this. Leaves the rest for other users of the token. */
+  apiFloor: number;
+  /** A backfill pass stops this far above apiFloor, so reads that sync on demand still have quota. */
+  backfillReserve: number;
+  /** A read older than this syncs first (sync on read). */
+  freshnessMs: number;
+  /** Upper bound for a sync triggered by a read. */
+  syncOnReadMs: number;
+  /** Sync budget for `owed --team`: every roster member's probe answers are rechecked, so it needs longer. */
+  teamSyncMs: number;
+  /** Project (v2) whose single-select status field is mirrored per card. */
+  project: { owner: string; number: number; statusField: string } | null;
+  usageLog: string | null;
+  /** The head feeds start this many days back; older history is backfill. */
+  seedDays: number;
+  /** A bare card number means this repo (owner/repo). */
+  defaultRepo: string | null;
+  /** A PR whose head branch matches links to that card number in the same repo, beside closing references. */
+  branchPattern: string | null;
+  /** Probe GETs allowed per sync pass. */
+  maxProbes: number;
+  /** External command for the local join: receives card keys as JSON on stdin, returns JSON keyed by card. */
+  localJoin: string[] | null;
+  owed: {
+    who: string | null;
+    /** Our own agents, by the person they act for: { person: [agentLogin] }. A pack adapter may add to it. */
+    agents: Record<string, string[]>;
+    /** Accounts that are bots even without GitHub's [bot] suffix. */
+    bots: string[];
+    /** Unanswered mentions older than this are out of scope. */
+    mentionDays: number;
+    /** A review round older than this many days is listed in the backlog, not as owed. */
+    reviewDays: number;
+    /** Regexes: a comment matching one says it needs nothing ("no action needed"). */
+    fyiPatterns: string[];
+    /** Regexes for our own routine notes (a merge report, say): they are not a reply to anyone. */
+    notReplyPatterns: string[];
+    /** ES modules exporting `kinds`. Loaded by path. */
+    packs: string[];
+    /** Pack-specific settings, passed through untouched. */
+    settings: Record<string, unknown>;
+  };
+}
+
+export const DEFAULT_CONFIG_PATH = path.join(os.homedir(), '.config', 'gh-docket', 'config.json');
+const CONFIG_DOCS = 'https://github.com/buildfriday/gh-docket/blob/main/docs/configuration.md';
+
+function defaults(storeDir: string): Config {
+  return {
+    store: path.join(storeDir, 'github.sqlite'),
+    org: '', repos: 'all', exclude: [], reader: '', token: { env: 'GH_DOCKET_TOKEN' },
+    apiFloor: 2000, backfillReserve: 1500, freshnessMs: 5 * 60_000, syncOnReadMs: 20_000, teamSyncMs: 60_000, project: null,
+    usageLog: path.join(storeDir, 'usage.jsonl'),
+    seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null,
+    owed: {
+      who: null, agents: {}, bots: [], mentionDays: 30, reviewDays: 90,
+      fyiPatterns: [], notReplyPatterns: [], packs: [], settings: {},
+    },
+  };
+}
+
+let cached: Config | undefined;
+let override: Config | undefined;
+
+/**
+ * Merge a parsed config file over the defaults. Missing keys take defaults; an unknown key is an error,
+ * so a misspelt one isn't silently ignored.
+ */
+export function resolveConfig(
+  raw: Partial<Omit<Config, 'owed'>> & { owed?: Partial<Config['owed']> },
+  base = path.join(os.homedir(), '.gh-docket'),
+): Config {
+  const storeDir = raw.store ? path.dirname(raw.store) : base;
+  const d = defaults(storeDir);
+  const unknownOwed = Object.keys(raw.owed ?? {}).filter(k => !(k in d.owed)).map(k => `owed.${k}`);
+  const unknown = [...Object.keys(raw).filter(k => !(k in d)), ...unknownOwed];
+  if (unknown.length) throw new Error(`Unknown gh-docket config key${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`);
+  return { ...d, ...raw, owed: { ...d.owed, ...(raw.owed ?? {}) } } as Config;
+}
+
+export function configPath(): string { return process.env.GH_DOCKET_CONFIG || DEFAULT_CONFIG_PATH; }
+
+export function loadConfig(): Config {
+  if (override) return override;
+  if (cached) return cached;
+  const file = configPath();
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, 'utf8')); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+      const howTo = `Write one with at least org, reader and token (${CONFIG_DOCS}), or set GH_DOCKET_CONFIG to yours.`;
+      throw new Error(`No config at ${file}. ${howTo}`);
+    }
+    throw new Error(`gh-docket config ${file} is not valid JSON`);
+  }
+  const config = resolveConfig(raw as Partial<Config>);
+  // Empty, these fail later and obscurely: a sync reading nothing, a reader check that can never match.
+  const missing = (['org', 'reader'] as const).filter(k => !config[k]);
+  if (missing.length) throw new Error(`${file} needs ${missing.join(' and ')} (${CONFIG_DOCS})`);
+  cached = config;
+  return cached;
+}
+
+/** Tests and embedders set the config directly instead of through a file. */
+export function setConfig(config: Config | undefined): void { override = config; cached = undefined; }
+
+export function sourceName(config = loadConfig()): string { return `github:${config.reader}`; }

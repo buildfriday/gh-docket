@@ -1,0 +1,52 @@
+# Configuration
+
+gh-docket reads `$GH_DOCKET_CONFIG`, else `~/.config/gh-docket/config.json`. Missing keys take the defaults below. An unknown key is an error, so a misspelt one can't be silently ignored.
+
+A minimal config:
+
+```json
+{
+  "org": "acme",
+  "reader": "your-login",
+  "token": { "command": ["gh", "auth", "token"] },
+  "owed": { "who": "your-login" }
+}
+```
+
+## The token
+
+gh-docket only reads, so give it a read-only token. It needs read access to the org's repositories (issues, pull requests, and contents for the branch and compare probes packs use) and, if you mirror a board, to that project. With a classic token that is `repo`, `read:org` and `read:project`. `reader` must be the token's own login: gh-docket checks `/user` before every pass and reads nothing if it differs.
+
+The token is shared with anything else that uses the same account. `apiFloor` is what each pass leaves for them.
+
+## Keys
+
+| Key | Default | What it does |
+|---|---|---|
+| `store` | `~/.gh-docket/github.sqlite` | The mirror database. |
+| `org` | (required) | The org whose repos are mirrored. |
+| `repos` | `"all"` | Repo names, or `"all"` for every repo the token can read. |
+| `exclude` | `[]` | Repos never mirrored, even when listed. |
+| `reader` | (required) | The login `/user` must return before any pass reads. |
+| `token` | `{"env": "GH_DOCKET_TOKEN"}` | Where the token comes from: `{"file"}` (plain text, or JSON read at `field`, default `value`), `{"env"}`, or `{"command": [...]}` (its stdout, 15 s at most). Never argv. |
+| `apiFloor` | 2000 | Quota a pass leaves for everyone else on the token. |
+| `backfillReserve` | 1500 | How far above `apiFloor` a backfill pass stops. |
+| `freshnessMs` | 300000 | A read older than this syncs first. Probe answers older than this are stale, and so is a `gh-docket issue` answer. |
+| `syncOnReadMs` | 20000 | Budget for a sync a read starts. |
+| `teamSyncMs` | 60000 | Budget for the sync `owed --team` starts. |
+| `project` | `null` | `{"owner", "number", "statusField"}`: the Projects v2 board whose status field is mirrored. |
+| `usageLog` | next to the store | JSONL, one line per command; a sync's line adds how it stopped and the REST and GraphQL quota left. `gh-docket stats` reads it. `null` turns it off. |
+| `seedDays` | 60 | Where the head feeds start. Older history comes from `gh-docket backfill`. |
+| `defaultRepo` | `null` | `owner/repo` that a bare card number means. |
+| `branchPattern` | `null` | Regex with one group: a PR whose head branch matches links to that card number. |
+| `maxProbes` | 80 | Probe GETs one pass may spend on declared probes. The owed recheck may go past it. |
+| `localJoin` | `null` | Command for facts only this machine knows (`docs/packs.md`). |
+| `owed.who` | `null` | Who `gh-docket owed` asks about without `--who`. A scheduled sync keeps this person's answers fresh. |
+| `owed.agents` | `{}` | `{"person": ["agent-login"]}`: an agent's work counts as its person's. |
+| `owed.bots` | `[]` | Logins that are bots without GitHub's `[bot]` suffix. |
+| `owed.mentionDays` | 30 | Older unanswered mentions are out of scope. |
+| `owed.reviewDays` | 90 | A review round, a review request or a pack review older than this goes to the backlog, with its date. A request dates from the latest request to that reviewer. |
+| `owed.fyiPatterns` | `[]` | Regexes: a comment matching one needs nothing. |
+| `owed.notReplyPatterns` | `[]` | Regexes for your own routine notes, which don't count as a reply. |
+| `owed.packs` | `[]` | Paths of pack modules (`docs/packs.md`). |
+| `owed.settings` | `{}` | Passed to packs untouched. |

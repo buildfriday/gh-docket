@@ -1,0 +1,56 @@
+# Packs, probes and the local join
+
+`gh-docket owed` lists what people on GitHub are waiting on someone for. Three kinds come built in:
+
+- **Unanswered mentions.** A mention is answered when that person comments on its thread (or on the PR or card linked to it), when they react to the comment with anything but 👀 (which says "on it"), or when the thread is closed after it. So a mention someone else settled clears with a 👍, and the asker sees it.
+- **Review rounds to answer.** A review that asked for changes, or commented, on your PR, until you reply after it or push a new commit.
+- **Requested reviews**, dated from the latest request to you.
+
+Your team's own conventions (a QA hand-off, a merge bot's failure comment, a board column that means "your turn") go in a pack.
+
+## The pack contract
+
+A pack is a plain ES module that imports nothing from gh-docket. Its default export, or the module itself, is a `Pack` (`src/owed/types.ts`). List its path in `owed.packs`.
+
+```js
+export default {
+  name: 'acme',
+  kinds: [{
+    id: 'stale-qa', title: 'QA reports nobody answered', next: 'answer',
+    needs: ['issues', 'comments'],        // sources it rests on; default issues, comments, review_comments
+    priority: 10,                         // the default for pack kinds; the highest priority in a family is listed
+    probes(q) { return []; },             // GETs to run during sync (below)
+    run(q) { return [/* ItemDraft */]; }, // a local read: no I/O
+  }],
+  seeds: [{ name: 'qa-closed', repo: 'widgets', state: 'closed', labels: 'qa' }],
+  accounts(settings) { return { agents: { 'dev-a': ['dev-a-bot'] }, bots: ['ci-helper'] }; },
+  team(settings) { return ['dev-a', 'dev-b']; },
+};
+```
+
+[`examples/merge-ready.mjs`](../examples/merge-ready.mjs) is a complete pack to copy from: your approved PRs, listed as "update the branch" when a compare probe says the base has moved on and as "merge" otherwise. `tests/examples.test.ts` runs it.
+
+- **`run(q)`** gets a read-only `Query`: threads, comments, PR detail, reviews, board status, stored probe answers, `sql()`, `mentions()`, `isUs()`, `isBot()`, and the pack's `settings`. It returns drafts: `repo`, `number`, `eventId` (the upstream event, part of the stable id), `title`, `openedBy`, `openedAt`, `url`, `why`. Optional fields: `section` (`owed`, `unknown` for "can't tell", `backlog`), `family`, `claims`, `related`, `probes`.
+- **`needs`** names the sources a kind rests on: `issues`, `comments`, `review_comments`, `detail`, `board`, `probes`. When one is stale or failed, coverage says so and `owed` exits 2.
+- **Reads are shared.** One answer, and every person in `--team`, reads one snapshot. Thread, comment, review, commit and review-request reads are memoized across kinds and people, and frozen, so sorting one in place throws. Copy first (`[...q.comments(r, n)].sort(...)`).
+- **Errors are reported, not hidden.** A kind that throws becomes an error, and `owed` exits 2 naming it. A pack setting that can't be read should throw too, not return an empty list.
+- **`seeds`** are thread lists the mirror must hold before the full backfill, such as closed cards a kind reads. Coverage is incomplete until each one has been read once.
+- **`accounts`** merges into `owed.agents` and `owed.bots`. **`team`** is the roster `owed --team` reports on.
+- **Families and claims.** Items sharing a `family` (one comment, one review) collapse to the highest-priority kind, so one piece of feedback is listed once. An item's `claims` hide lower-priority items in other families. An item in the backlog never hides a live one.
+
+## The probe contract
+
+A probe is a GET a kind needs answered (a branch head, a compare, a comment's reactions) so that `run()` stays a local read.
+
+- `probes(q)` returns `{ key, path, ok?, fields? }`.
+  - `path` is relative to the API and must start with `repos/<org>/`. Anything else is refused.
+  - `ok` lists the HTTP statuses that answer the question (default `[200]`). A branch probe adds 404 to mean "gone". Any other status is stored as an error: the question stays unanswered, and the last valid answer keeps its age.
+  - `fields` names the top-level fields to keep (each element's, for a list answer). Leave it out and the whole response is stored. A compare carries every changed file's patch, so a probe that reads `behind_by` should say so.
+- Probes run during sync, conditional on the stored ETag, so an unchanged answer is a free 304. Each pass asks new questions first, then at most 40 rechecks older than 10 minutes, within `maxProbes`.
+- `q.probe(key)` returns the stored answer, or null: `status`, `data`, `fetchedAt`, `error`, plus the first valid answer ever seen (`firstStatus`, `firstData`, `firstAt`).
+- **Every answer a kind reads is evidence**, whether it lists an item or keeps one off the list. Its age counts toward coverage. An answer older than `freshnessMs` is rechecked before `owed` answers; one still too old marks its item STALE and makes `owed` exit 2. Pass `q.probe(key, { history: true })` when only the first answer matters (what was true at some past moment); its age is then ignored.
+- An item can name the probes it rests on in `probes`. One that leaves the field out rests on every probe its kind read. gh-docket sets `checkedAt` to the oldest of those answers.
+
+## The local join
+
+`localJoin` is a command (argv array) for facts only one machine knows. It gets `{"cards": ["owner/repo#N", ...]}` on stdin and prints one JSON object keyed the same way, with `{ "summary": "...", ... }` per card. `summary` is shown beside the item, and the rest goes to `--json`. It has 8 s. gh-docket never runs git or another tool itself, and a failed join never fails `owed`.

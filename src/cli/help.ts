@@ -1,0 +1,147 @@
+/** Every command, every flag, its exit codes and one example. `gh-docket --help` prints all; `gh-docket CMD --help` one. */
+export interface CommandHelp { name: string; usage: string; about: string; flags: Array<[string, string]>; exit: string; example: string }
+
+export const COMMANDS: CommandHelp[] = [
+  {
+    name: 'owed', usage: 'gh-docket owed [--who LOGIN] [--team] [--json] [--all] [--no-sync]',
+    about: 'What people are waiting on us for, grouped by next action, with a coverage line. '
+      + 'An item resting on a GitHub answer older than freshnessMs (five minutes) is marked STALE under it.',
+    flags: [
+      ['--who LOGIN', 'the person to ask about (default owed.who in config); an agent\'s login means its person'],
+      ['--team', 'one line per person on the pack\'s roster, longest wait first: count, oldest age, counts by next action'],
+      ['--json', 'items with stable ids, coverage, the evidence ages, the sync report and the local join\'s facts'],
+      ['--all', 'the whole backlog, not the newest 8'],
+      ['--no-sync', 'answer from the mirror as it is, however old'],
+    ],
+    exit: '0 complete and current'
+      + ' · 2 a source, or a probe answer the list rests on, is stale or failed, or a kind or pack errored (the output names it)'
+      + ' · 1 no person given and no owed.who, or --team with no roster',
+    example: 'gh-docket owed --who dev-a --json',
+  },
+  {
+    name: 'card', usage: 'gh-docket card [OWNER/REPO#|REPO#|#]N [--json] [--since TOKEN] [--no-sync]',
+    about: 'One card or PR and the threads linked to it as one read: body, comments, PR reviews, open threads, commits, board status. '
+      + 'A bare N means defaultRepo; REPO# is a repo in the configured org.',
+    flags: [
+      ['--json', 'the same as one JSON document'],
+      ['--since TOKEN', 'only what changed since the read that printed TOKEN (every read prints one)'],
+      ['--no-sync', 'don\'t sync first'],
+    ],
+    exit: '0 current · 2 the mirror is stale'
+      + ' · 1 the target can\'t be parsed, a bare N without defaultRepo, the card isn\'t in the mirror, or a bad token',
+    example: 'gh-docket card widgets#42 --since <token>',
+  },
+  {
+    name: 'issue', usage: 'gh-docket issue OWNER/REPO#N [--comments] [--since TOKEN] [--refresh [--force]]',
+    about: 'One issue or PR from the mirror as JSON: the thread, its comments with --comments, how fresh they are, '
+      + 'and a reader token for --since. Always JSON.',
+    flags: [
+      ['--comments', 'include comments; exit 2 unless the mirror holds all of them'],
+      ['--since TOKEN', 'only comments changed since the read that returned TOKEN ("last" is refused)'],
+      ['--refresh', 'read this thread completely from GitHub first when the mirror can\'t vouch for it; '
+        + 'the only read that marks comments deleted'],
+      ['--force', 'with --refresh, read from GitHub even when the mirror is current'],
+    ],
+    exit: '0 current · 2 stale, comments incomplete, or the refresh failed · 1 a bad target, a bad token, or --force without --refresh',
+    example: 'gh-docket issue acme/widgets#42 --comments',
+  },
+  {
+    name: 'status', usage: 'gh-docket status [--json]',
+    about: 'Coverage per repo and feed: cursor age, last error, the board\'s last full pull, probes, quota and the last pass.',
+    flags: [['--json', 'the same as JSON']],
+    exit: '0 no source has an error · 2 one does (listed under errors) · 1 the mirror can\'t be opened',
+    example: 'gh-docket status',
+  },
+  {
+    name: 'sync', usage: 'gh-docket sync [--budget SEC] [--repo NAMES] [--backfill] [--json]',
+    about: 'One sync pass: head feeds, the board, the open-PR scan and detail, then probes, '
+      + 'rechecking every answer owed.who\'s list rests on. Waits up to 30 s for the writer lock. '
+      + 'Runs on a schedule so reads stay under five minutes old; a read runs one itself when the mirror is older.',
+    flags: [
+      ['--budget SEC', 'stop after this many seconds (default 60)'],
+      ['--repo NAMES', 'only these repos, comma-separated, REPO or OWNER/REPO'],
+      ['--backfill', 'also walk older history once the head work is done'],
+      ['--json', 'the pass report as JSON'],
+    ],
+    exit: '0 the pass finished'
+      + ' · 2 it stopped on its deadline, the lock, the quota floor or a GitHub back-off (run it again later) · 1 an error',
+    example: 'gh-docket sync --budget 30',
+  },
+  {
+    name: 'backfill', usage: 'gh-docket backfill [--loop] [--budget SEC]',
+    about: 'History older than the head window, then detail for closed PRs, in short passes so reads can sync between them. '
+      + 'A pass stops backfillReserve above the quota floor, leaving quota for reads.',
+    flags: [
+      ['--loop', 'keep passing until done, sleeping through quota resets and back-offs'],
+      ['--budget SEC', 'each pass\'s length (default 4)'],
+    ],
+    exit: '0 the backfill is complete'
+      + ' · 2 without --loop, the pass left work or stopped early (its report says why)'
+      + ' · 1 with --loop, more than 20 errors in a row',
+    example: 'gh-docket backfill --loop',
+  },
+  {
+    name: 'search', usage: 'gh-docket search TEXT [--repo R] [--limit N] [--json]',
+    about: 'Full-text search over titles, bodies, comments, review comments and reviews, best match first. '
+      + '"Quoted phrases", AND/OR/NOT, parentheses and a trailing * keep their FTS5 meaning; other punctuation is text. '
+      + 'Never syncs.',
+    flags: [
+      ['--repo R', 'only this repo, REPO or OWNER/REPO'],
+      ['--limit N', 'at most N hits (default 20)'],
+      ['--json', 'hits as JSON'],
+    ],
+    exit: '0 searched, matches or not · 1 no text, or search syntax the index rejects',
+    example: 'gh-docket search "security deposit" --repo widgets',
+  },
+  {
+    name: 'stats', usage: 'gh-docket stats [--days N] [--json]',
+    about: 'The usage log by command: runs, p50 and p95 time, output size, median data age, API calls, stale and failed runs.',
+    flags: [
+      ['--days N', 'only the last N days'],
+      ['--json', 'the same as JSON'],
+    ],
+    exit: '0 · 1 no usageLog in config',
+    example: 'gh-docket stats --days 7',
+  },
+  {
+    name: 'sql', usage: 'gh-docket sql QUERY',
+    about: 'Read-only SQL over the mirror, one JSON row per line. The connection is opened read-only, so a write fails.',
+    flags: [],
+    exit: '0 · 1 no query, a SQL error, or a write',
+    example: 'gh-docket sql "SELECT repo, count(*) n FROM thread GROUP BY repo"',
+  },
+];
+
+const wrap = (text: string, indent: string, width = 100): string => {
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (line && indent.length + line.length + 1 + word.length > width) {
+      lines.push(indent + line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) lines.push(indent + line);
+  return lines.join('\n');
+};
+
+export function helpFor(c: CommandHelp): string {
+  const flagWidth = Math.max(0, ...c.flags.map(([f]) => f.length));
+  return [
+    c.usage,
+    wrap(c.about, '    '),
+    ...c.flags.map(([f, text]) => wrap(text, ' '.repeat(4 + flagWidth + 2), 100).replace(/^ +/, `    ${f.padEnd(flagWidth)}  `)),
+    wrap(`exit: ${c.exit}`, '    '),
+    `    e.g. ${c.example}`,
+  ].join('\n');
+}
+
+export const HELP = `gh-docket: a local mirror of a GitHub org, and reads over it
+
+Reads sync first when the mirror is over five minutes old (bounded), and say how old their data is.
+Flags take a value as --flag VALUE or --flag=VALUE. \`gh-docket CMD --help\` shows one command.
+Config: $GH_DOCKET_CONFIG, else ~/.config/gh-docket/config.json (README.md lists the keys).
+Exit codes: 0 current and complete · 2 answered, but stale or incomplete, and the output says what
+· 1 error. Each command below says when.
+
+${COMMANDS.map(helpFor).join('\n\n')}`;

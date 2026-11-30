@@ -1,0 +1,203 @@
+import type { Comment, Commit, ItemDraft, Kind, Probe, Query, Ref, Review } from './types.js';
+
+const DAY = 86_400_000;
+
+/** Our comment counts as a reply unless it is one of our routine notes (config owed.notReplyPatterns). */
+export function isReply(q: Query, body: string): boolean {
+  const patterns = ((q.settings as { notReplyPatterns?: string[] }).notReplyPatterns ?? []);
+  return !patterns.some(p => new RegExp(p, 'm').test(body));
+}
+
+/** Times we spoke on a thread: issue comments, review comments and reviews by us. */
+export function ourTimes(q: Query, refs: Ref[]): string[] {
+  const out: string[] = [];
+  for (const { repo, number } of refs) {
+    for (const c of q.comments(repo, number)) if (q.isUs(c.author) && isReply(q, c.body)) out.push(c.createdAt);
+    const t = q.thread(repo, number);
+    if (t?.isPr) {
+      for (const c of q.reviewComments(repo, number)) if (q.isUs(c.author)) out.push(c.createdAt);
+      for (const r of q.reviews(repo, number)) if (q.isUs(r.author) && r.submittedAt) out.push(r.submittedAt);
+    }
+  }
+  return out;
+}
+const anyAfter = (times: string[], at: string) => times.some(t => t > at);
+
+/**
+ * Did we push real work after `sha`? Compares SHAs, not dates: a later non-merge commit by us in the PR's
+ * recent history, or the reviewed commit gone from it while the head moved (a rewrite or 40+ commits).
+ * A commit whose author GitHub can't match to an account is not ours: counting it would hide the feedback.
+ */
+export function pushedAfter(q: Query, commits: Commit[], headSha: string | null, sha: string | null): boolean {
+  if (!sha) return false;
+  const i = commits.findIndex(c => c.oid === sha);
+  if (i === -1) return !!headSha && headSha !== sha;
+  return commits.slice(i + 1).some(c => c.parents <= 1 && q.isUs(c.author));
+}
+/** For feedback with no commit attached (a card comment): a non-merge commit by us committed after it. */
+const committedAfter = (q: Query, commits: Commit[], at: string) =>
+  commits.some(c => c.parents <= 1 && q.isUs(c.author) && c.committedAt > at);
+
+/** Comments that say they need nothing (config owed.fyiPatterns) open no item. */
+export function isFyi(q: Query, body: string): boolean {
+  const patterns = ((q.settings as { fyiPatterns?: string[] }).fyiPatterns ?? []);
+  return patterns.some(p => new RegExp(p, 'im').test(body));
+}
+const firstLine = (s: string, n = 90) => s.replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+/** An item dated before `reviewDays` (default 90) is listed in the backlog with its date: still true, but not this morning's work. */
+export function reviewWindow(q: Query): (d: ItemDraft) => ItemDraft {
+  const days = Number((q.settings as { reviewDays?: number }).reviewDays ?? 90);
+  const cutoff = new Date(q.now - days * DAY).toISOString();
+  return d => d.openedAt && d.openedAt < cutoff
+    ? { ...d, section: 'backlog', why: `from ${d.openedAt.slice(0, 10)}, past the ${days}-day review window: ${d.why}` } : d;
+}
+
+/**
+ * Feedback on our open, non-draft PR that we haven't answered: a review that requests changes, or
+ * comments with a body or an unresolved thread, and a card comment addressed to us. One item per review.
+ * Feedback older than the review window is listed in the backlog.
+ */
+export const reviewRound: Kind = {
+  id: 'review-round', title: 'Review to answer', next: 'answer the review',
+  needs: ['issues', 'comments', 'review_comments', 'detail'], priority: 5,
+  run(q) {
+    const items: ItemDraft[] = [];
+    for (const pr of q.threads({ state: 'open', isPr: true })) {
+      if (!q.isUs(pr.author)) continue;
+      const pull = q.pull(pr.repo, pr.number);
+      if (!pull || pull.draft) continue;
+      const commits = q.commits(pr.repo, pr.number);
+      const threads = q.reviewThreads(pr.repo, pr.number);
+      const cards = q.cardsFor(pr.repo, pr.number).filter(c => q.thread(c.repo, c.number));
+      const prSpoke = ourTimes(q, [{ repo: pr.repo, number: pr.number }]);
+      const spoke = [...prSpoke, ...ourTimes(q, cards)];
+      const openBy = new Map<string, ItemDraft>();
+      const window = reviewWindow(q);
+      for (const r of q.reviews(pr.repo, pr.number)) {
+        if (q.isUs(r.author) || q.isBot(r.author) || !r.submittedAt) continue;
+        const mine = threads.filter(t => t.comments.some(c => c.reviewId === r.id));
+        const opens = r.state === 'CHANGES_REQUESTED' || (r.state === 'COMMENTED' && (!!r.body.trim() || mine.some(t => !t.resolved)));
+        if (!opens) continue;
+        if (anyAfter(spoke, r.submittedAt)) continue;
+        if (mine.length && mine.every(t => t.resolved)) continue;
+        if (r.commit ? pushedAfter(q, commits, pull.headSha, r.commit) : committedAfter(q, commits, r.submittedAt)) continue;
+        const open = mine.filter(t => !t.resolved).length;
+        // Its inline comments are this review: one that names us is answered with it, not listed again as a mention.
+        const claims = q.reviewComments(pr.repo, pr.number).filter(c => c.reviewId === r.id).map(c => `comment:${c.id}`);
+        const openThreads = open ? `, ${open} open thread${open > 1 ? 's' : ''}` : '';
+        const said = r.body.trim() ? `: ${firstLine(r.body)}` : '';
+        const item: ItemDraft = {
+          repo: pr.repo, number: pr.number, eventId: r.id, title: pr.title, openedBy: r.author, openedAt: r.submittedAt,
+          url: r.url ?? pr.url, family: `review:${r.id}`, related: cards, claims,
+          why: `${r.author} ${r.state.toLowerCase().replace('_', ' ')}${openThreads}${said}`,
+        };
+        items.push(item);
+        // A card comment folds into its author's open review only while that review is inside the window:
+        // folded into one past it, a fresh ask would land in the backlog with the old round.
+        if (window(item).section !== 'backlog') openBy.set((r.author ?? '').toLowerCase(), item);
+      }
+      for (const card of cards) {
+        const cardThread = q.thread(card.repo, card.number);
+        for (const c of q.comments(card.repo, card.number)) {
+          if (q.isUs(c.author) || q.isBot(c.author) || c.createdAt < pr.createdAt) continue;
+          // As for a mention: the card closing after the comment answers it.
+          if (closedAfter(cardThread, c)) continue;
+          if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
+          if (anyAfter(prSpoke, c.createdAt) || anyAfter(ourTimes(q, [card]), c.createdAt)) continue;
+          if (committedAfter(q, commits, c.createdAt)) continue;
+          // A reviewer's card comment beside their open review is the same feedback: one item.
+          const review = openBy.get((c.author ?? '').toLowerCase());
+          if (review) { review.claims!.push(`comment:${c.id}`); continue; }
+          items.push({
+            repo: pr.repo, number: pr.number, eventId: c.id, title: pr.title, openedBy: c.author, openedAt: c.createdAt, url: c.url,
+            family: `comment:${c.id}`, related: [card],
+            why: `${c.author} on ${card.repo.split('/')[1]}#${card.number}: ${firstLine(c.body)}`,
+          });
+        }
+      }
+    }
+    return items.map(reviewWindow(q));
+  },
+};
+
+/**
+ * Closing a thread answers what was asked on it before, and a remark made as it closed ("LGTM, closing") asks
+ * nothing. A comment after the close is a new ask. In the mirror, people's closing remarks land within 5 s of
+ * the close and real asks from 21 s on ("can you check the boxes?"), so the grace is 10 s, not the 15 minutes
+ * that discarded those asks. Who closed it isn't in the feed, so a close by someone else counts.
+ */
+function closedAfter(t: { state: string; closedAt: string | null } | null | undefined, c: Comment): boolean {
+  return t?.state === 'closed' && !!t.closedAt && Date.parse(c.createdAt) <= Date.parse(t.closedAt) + 10_000;
+}
+
+const reactionKey = (c: Comment) => `reactions:${c.kind}:${c.id}`;
+const reactionPath = (c: Comment) => `repos/${c.repo}/${c.kind === 'comment' ? 'issues' : 'pulls'}/comments/${c.id}/reactions?per_page=100`;
+
+function openMentions(q: Query, checkReactions: boolean): Array<{ c: Comment; draft: ItemDraft }> {
+  const days = Number((q.settings as { mentionDays?: number }).mentionDays ?? 30);
+  const since = new Date(q.now - days * DAY).toISOString();
+  const out: Array<{ c: Comment; draft: ItemDraft }> = [];
+  const spokeCache = new Map<string, string[]>();
+  for (const c of q.commentsSince(since, { mentioning: true })) {
+    if (q.isUs(c.author) || q.isBot(c.author)) continue;
+    if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
+    const t = q.thread(c.repo, c.number);
+    if (closedAfter(t, c)) continue;
+    // A card and the PRs that close it are one conversation: an answer on either counts.
+    const key = `${c.repo}#${c.number}`;
+    if (!spokeCache.has(key)) {
+      const conversation = [{ repo: c.repo, number: c.number }, ...q.prsFor(c.repo, c.number), ...q.cardsFor(c.repo, c.number)];
+      spokeCache.set(key, ourTimes(q, conversation));
+    }
+    if (anyAfter(spokeCache.get(key)!, c.createdAt)) continue;
+    if (checkReactions) {
+      const p = q.probe(reactionKey(c));
+      // Any reaction from us answers it except 👀, which says "on it", not "settled".
+      if (Array.isArray(p?.data) && p!.data.some((r: any) => q.isUs(r.user?.login) && r.content !== 'eyes')) continue;
+    }
+    const draft: ItemDraft = {
+      repo: c.repo, number: c.number, eventId: c.id, title: t?.title ?? '', openedBy: c.author, openedAt: c.createdAt, url: c.url,
+      family: `comment:${c.id}`, why: `${c.author}: ${firstLine(c.body)}`, probes: checkReactions ? [reactionKey(c)] : [],
+    };
+    out.push({ c, draft });
+  }
+  return out;
+}
+
+/** Someone @mentioned us, and we haven't commented on that thread or reacted to the comment since. */
+export const unansweredMention: Kind = {
+  id: 'unanswered-mention', title: 'Unanswered mention', next: 'answer',
+  needs: ['issues', 'comments', 'review_comments', 'probes'], priority: 0,
+  probes(q): Probe[] { return openMentions(q, false).map(({ c }) => ({ key: reactionKey(c), path: reactionPath(c) })); },
+  run(q) { return openMentions(q, true).map(m => m.draft); },
+};
+
+/**
+ * GitHub asked us for a review on someone else's open, non-draft PR. It dates from the latest request to us (the
+ * PR's opening when the mirror doesn't know it). A re-request is a new ask; one past the review window is listed in the backlog.
+ */
+export const reviewRequested: Kind = {
+  id: 'review-requested', title: 'Review requested', next: 'review', needs: ['issues', 'detail'], priority: 0,
+  run(q) {
+    const items: ItemDraft[] = [];
+    for (const pr of q.threads({ state: 'open', isPr: true })) {
+      // Someone's own agent can ask them for a review: skip only a PR its requested reviewer wrote.
+      const asked = q.reviewRequests(pr.repo, pr.number).filter(r => q.isUs(r) && r.toLowerCase() !== (pr.author ?? '').toLowerCase());
+      if (!asked.length) continue;
+      const pull = q.pull(pr.repo, pr.number);
+      if (!pull || pull.draft) continue;
+      const requestedAt = asked.map(r => q.reviewRequestedAt(pr.repo, pr.number, r)).filter((t): t is string => !!t);
+      const askedAt = requestedAt.sort().at(-1) ?? pr.createdAt;
+      items.push({
+        repo: pr.repo, number: pr.number, eventId: 'requested', title: pr.title, openedBy: pr.author, openedAt: askedAt, url: pr.url,
+        family: `review-owed:${pr.repo}#${pr.number}`, related: q.cardsFor(pr.repo, pr.number),
+        why: `${asked.join(', ')} requested by ${pr.author}`,
+      });
+    }
+    return items.map(reviewWindow(q));
+  },
+};
+
+export const genericKinds: Kind[] = [reviewRound, unansweredMention, reviewRequested];
+export type { Review };

@@ -1,0 +1,93 @@
+# gh-docket
+
+**What are people on GitHub waiting on you for?** gh-docket keeps a local SQLite mirror of one GitHub org and answers that from it in about two seconds: review rounds to answer, mentions nobody has answered, reviews requested of you, and whatever your team's own conventions add. The same mirror answers card reads, full-text search and SQL without touching the API.
+
+```
+$ gh-docket owed
+dev-a owes 4 · data 2m old
+
+answer (2)
+  #412    3d  rev-b: can you check the migration on staging before we ship?
+        Move invoices to the new ledger  https://github.com/acme/app/issues/412
+  #398    5h  rev-c: the retry loop still swallows the error
+        Retry webhook deliveries  https://github.com/acme/app/issues/398
+
+answer the review (1)
+  #405 (#398)    1d  rev-b changes requested, 2 open threads: two nits, otherwise good
+        Retry webhook deliveries with backoff  https://github.com/acme/app/pull/405
+
+review (1)
+  widgets#420    6h  dev-a requested by rev-c
+        Cache the price table  https://github.com/acme/widgets/pull/420
+```
+
+GitHub notifications tell you something happened. They don't tell you whether you already answered it, whether someone else did, or whether the card closed since. gh-docket works that out from the threads themselves, and when it can't be sure (a feed behind, a check never answered) it says so instead of printing a clean list.
+
+GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a mutation.
+
+## Commands
+
+| Command | What it answers |
+|---|---|
+| `gh-docket owed [--who LOGIN] [--team]` | What a person, or each person on a roster, owes others, grouped by next action. |
+| `gh-docket card N` | A card or PR and everything linked to it as one read: body, comments, reviews, open threads, commits, board status. |
+| `gh-docket issue OWNER/REPO#N` | One thread as JSON, with a reader token for `--since` deltas. |
+| `gh-docket search TEXT` | Full-text search over threads, comments and reviews. |
+| `gh-docket sql QUERY` | One read-only `SELECT` against the mirror. |
+| `gh-docket sync` / `gh-docket backfill` | Keep the mirror current / walk older history. |
+| `gh-docket status` / `gh-docket stats` | Every source's freshness and errors / what commands cost. |
+
+`gh-docket --help` lists every flag, and `gh-docket CMD --help` shows one command. Every read says how old its data is, and every command exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error.
+
+## Quick start
+
+You need Node 22.13 or later (gh-docket uses the built-in `node:sqlite`) and a read-only GitHub token for the org ([configuration](docs/configuration.md) lists what it needs).
+
+```sh
+git clone <repo-url> gh-docket && cd gh-docket
+npm ci && npm run build
+```
+
+Write `~/.config/gh-docket/config.json`:
+
+```json
+{
+  "org": "acme",
+  "reader": "your-login",
+  "token": { "command": ["gh", "auth", "token"] },
+  "owed": { "who": "your-login" }
+}
+```
+
+Then sync and ask:
+
+```sh
+node dist/gh-docket.mjs sync      # the first passes read 60 days of history; repeat until `status` shows every feed caught up
+node dist/gh-docket.mjs owed
+```
+
+For a stable command, `node install.mjs --bin ~/.local/bin --apps ~/.local/share/gh-docket --config ~/.config/gh-docket/config.json` runs the tests, builds, copies the bundle into a folder named for the commit, checks that the copy starts and reads the store, then writes `gh-docket` entry points (sh, PowerShell and cmd). Rebuilding the checkout afterwards doesn't change the installed command.
+
+## Keep it fresh
+
+A read whose mirror is over five minutes old syncs first, capped at 20 seconds. Run `gh-docket sync` on a schedule, more often than that, and reads never wait. A pass takes 20 to 60 seconds on a 25-repo org and costs about 25 GraphQL points and a dozen REST calls, most of them free 304s.
+
+- **Linux and macOS** (cron): `*/4 * * * * gh-docket sync >/dev/null 2>>~/.gh-docket/sync.err`. A systemd timer or a launchd agent with a 240-second interval works the same way.
+- **Windows:** `schedule.ps1`, run from an elevated PowerShell, registers a Task Scheduler task that runs as you whether or not you're logged on (no stored password, no window) and runs it once.
+
+`gh-docket backfill --loop` walks history older than `seedDays`, and detail for closed PRs, in short passes that leave quota for everything else.
+
+## Teach it your team's conventions
+
+The three built-in kinds cover mentions, review rounds and review requests. A **pack** is a small ES module that adds your own: a QA hand-off nobody answered, a merge bot's failure comment on your branch, a board column that means it's your turn. A pack reads the mirror and can declare **probes**, GETs gh-docket runs during sync (a branch head, a compare), so the pack itself stays a local read. [`examples/merge-ready.mjs`](examples/merge-ready.mjs) is a working one to copy (approved PRs to merge, or to update first when the base has moved on), and [packs, probes and the local join](docs/packs.md) is the contract.
+
+## Docs
+
+- [Configuration](docs/configuration.md): every key, and what the token needs.
+- [Packs, probes and the local join](docs/packs.md): extending `owed`.
+- [Architecture](ARCHITECTURE.md): the store, a sync pass, freshness and coverage, the owed engine.
+- [Contributing](CONTRIBUTING.md): how to work in this repo.
+
+## Status
+
+Pre-1.0. One store mirrors one org. It runs every four minutes against a 25-repo org with about 26,000 threads and 95,000 comments, in a 360 MB store. Node prints an experimental warning for `node:sqlite`; the installed entry points turn it off.
