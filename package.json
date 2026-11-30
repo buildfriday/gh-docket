@@ -14,7 +14,7 @@
     "ARCHITECTURE.md"
   ],
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.16"
   },
   "scripts": {
     "build": "node build.mjs",

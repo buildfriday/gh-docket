@@ -41,7 +41,7 @@ GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a muta
 
 ## Quick start
 
-You need Node 22.13 or later (gh-docket uses the built-in `node:sqlite`) and a read-only GitHub token for the org ([configuration](docs/configuration.md) lists what it needs).
+You need Node 22.16 or later (gh-docket uses the built-in `node:sqlite`) and a read-only GitHub token for the org ([configuration](docs/configuration.md) lists what it needs).
 
 ```sh
 git clone https://github.com/buildfriday/gh-docket && cd gh-docket
