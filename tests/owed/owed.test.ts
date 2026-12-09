@@ -179,7 +179,7 @@ describe('card comment on our PR', () => {
 
   it('is answered by a routine note that reports doing what it asked: one naming every value the pattern captures', () => {
     const m = store();
-    const config = resolveConfig({ ...loadConfig(), owed: { ...loadConfig().owed, notReplyPatterns: ['^Merged `([^`]+)` into `([^`]+)`'] } });
+    const config = resolveConfig({ ...loadConfig(), owed: { ...loadConfig().owed, notReplyPatterns: ['^Merged `([^`]+)` into `([^`]+)`'], branchNames: ['^test-'] } });
     const ids = () => computeOwed(m, config, loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
     pr(m, 37, 'agent-a', 'c1');
     commit(m, 37, 'c1', 1, 'agent-a', T(2));
@@ -188,11 +188,41 @@ describe('card comment on our PR', () => {
     comment(m, 38, 922, 'rev-b', '@dev-a the empty state still shows a spinner', T(3, 13));
     expect(ids()).toEqual(['review-round:37:921', 'review-round:37:922']);
     comment(m, 38, 923, 'agent-a', 'Merged `main` into `38-stay-line` (12 commits, 3 conflict files).', T(4));
-    // The note names both branches the merge ask named; the spinner ask names neither, so it still waits.
+    // One of the two merges asked for: `test-a` (a branch by owed.branchNames, as no PR names it) has no note yet.
+    expect(ids()).toEqual(['review-round:37:921', 'review-round:37:922']);
+    comment(m, 38, 924, 'agent-a', 'Merged `38-stay-line` into `test-a` (12 commits, 2 conflict files).', T(5));
+    // Both merges reported; the spinner ask names no branch, so it still waits.
     expect(ids()).toEqual(['review-round:37:922']);
     // A branch whose name is only the start of the one asked about is another branch.
-    m.run("UPDATE comment SET body='Merged `main` into `38-stay`.' WHERE id=923");
+    m.run("UPDATE comment SET body='Merged `38-stay` into `test-a`.' WHERE id=924");
     expect(ids()).toEqual(['review-round:37:921', 'review-round:37:922']);
+    m.close();
+  });
+
+  it('is owed, when it asks for merges into several branches, until each has a merge note or is merged', () => {
+    const m = store();
+    const config = resolveConfig({ ...loadConfig(), owed: { ...loadConfig().owed, notReplyPatterns: ['^Merged `([^`]+)` into `([^`]+)`'] } });
+    const ids = () => computeOwed(m, config, loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
+    // A stack on one card: 45-upgrade into main, 45-cancel into 45-upgrade (merged), and 45-compare into 45-prefs,
+    // a branch no PR of the mirror's comes from.
+    for (const [n, head, base] of [[40, '45-upgrade', 'main'], [41, '45-compare', '45-prefs'], [42, '45-cancel', '45-upgrade']] as const) {
+      pr(m, n, 'agent-a', `c${n}`);
+      m.run('UPDATE pull SET head_ref=?, base_ref=? WHERE number=?', head, base, n);
+    }
+    m.run("UPDATE pull SET state='MERGED', merged=1 WHERE number=42");
+    m.run('UPDATE thread SET state=?, closed_at=? WHERE number=42', 'closed', T(2));
+    card(m, 40, 45);
+    comment(m, 45, 951, 'rev-b', '@dev-a could you merge `main` into the 45 branches (`45-upgrade` and the stacked `45-prefs`, `45-cancel`)? '
+      + 'Where they meet main: `Rules/RulesController.cs`.', T(3));
+    expect(ids()).toEqual(['review-round:40:951']);
+    comment(m, 45, 952, 'agent-a', 'Merged `main` into `45-upgrade` (1227 commits, 7 conflict files).', T(4));
+    // The first of the merges asked for doesn't clear it.
+    expect(ids()).toEqual(['review-round:40:951']);
+    comment(m, 45, 953, 'agent-a', 'Merged `45-upgrade` into `45-prefs` (1229 commits, 0 conflict files).', T(5));
+    // Each branch named has a merge note, or has merged (45-cancel). The file path names no branch.
+    expect(ids()).toEqual([]);
+    m.run("UPDATE pull SET state='OPEN', merged=0 WHERE number=42");
+    expect(ids()).toEqual(['review-round:40:951']);
     m.close();
   });
 

@@ -2,7 +2,7 @@
 
 `gh-docket owed` lists what people on GitHub are waiting on someone for. Three kinds come built in:
 
-- **Unanswered mentions.** A mention is answered when that person comments on its thread (or on the PR or card linked to it), when they react to the comment with anything but 👀 (which says "on it"), or when the thread is closed after it. So a mention someone else settled clears with a 👍, and the asker sees it. A routine note (`owed.notReplyPatterns`) answers only the ask it reports doing.
+- **Unanswered mentions.** A mention is answered when that person comments on its thread (or on the PR or card linked to it), when they react to the comment with anything but 👀 (which says "on it"), or when the thread is closed after it. So a mention someone else settled clears with a 👍, and the asker sees it. A routine note (`owed.notReplyPatterns`) answers only the ask it reports doing, and an ask for merges into several branches only once every one is reported or merged.
 - **Review rounds to answer.** A review that asked for changes, or commented, on your PR, until you reply after it or push a new commit.
 - **Requested reviews**, dated from the latest request to you.
 
@@ -30,7 +30,7 @@ export default {
 
 [`examples/merge-ready.mjs`](../examples/merge-ready.mjs) is a complete pack to copy from: your approved PRs, listed as "update the branch" when a compare probe says the base has moved on and as "merge" otherwise. `tests/examples.test.ts` runs it.
 
-- **`run(q)`** gets a read-only `Query`: threads, comments, PR detail, reviews, board status, stored probe answers, `sql()`, `mentions()`, `isUs()`, `isBot()`, and the pack's `settings`. It returns drafts: `repo`, `number`, `eventId` (the upstream event, part of the stable id), `title`, `openedBy`, `openedAt`, `url`, `why`. Optional fields: `section` (`owed`, `unknown` for "can't tell", `backlog`, `settled`), `family`, `claims`, `related`, `probes`.
+- **`run(q)`** gets a read-only `Query`: threads, comments, PR detail, branches (`branch(repo, name)`: does a PR head or target it, has it merged), reviews, board status, stored probe answers, `sql()`, `mentions()`, `isUs()`, `isBot()`, and the pack's `settings`. It returns drafts: `repo`, `number`, `eventId` (the upstream event, part of the stable id), `title`, `openedBy`, `openedAt`, `url`, `why`. Optional fields: `section` (`owed`, `unknown` for "can't tell", `backlog`, `settled`), `family`, `claims`, `related`, `probes`.
 - **`needs`** names the sources a kind rests on: `issues`, `comments`, `review_comments`, `detail`, `board`, `probes`. When one is stale or failed, coverage says so and `owed` exits 2.
 - **Reads are shared.** One answer, and every person in `--team`, reads one snapshot. Thread, comment, review, commit and review-request reads are memoized across kinds and people, and frozen, so sorting one in place throws. Copy first (`[...q.comments(r, n)].sort(...)`).
 - **Errors are reported, not hidden.** A kind that throws becomes an error, and `owed` exits 2 naming it. A pack setting that can't be read should throw too, not return an empty list.

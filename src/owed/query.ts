@@ -16,6 +16,7 @@ const HAS_ASSIGNEE = 'EXISTS (SELECT 1 FROM thread_assignee a WHERE a.repo=t.rep
 /** Whether a link's issue side is in the mirror as an issue (not a PR). */
 const LINKED_ISSUE = 'EXISTS (SELECT 1 FROM thread t WHERE t.repo=l.issue_repo AND t.number=l.issue_number AND t.is_pr=0)';
 type RequestRow = { reviewer: string; requested_at: string | null };
+const MERGED = Object.freeze({ merged: true }), NOT_MERGED = Object.freeze({ merged: false });
 
 const split = (v: string | null) => v ? v.split(SEP) : [];
 const toThread = (r: any, labels: string[] = split(r.labels), assignees: string[] = split(r.assignees)): Thread => ({
@@ -123,6 +124,18 @@ export function makeQuery(m: Mirror, options: QueryOptions): Query {
         detailAt: r.detail_at, detailError: r.detail_error,
       };
       return p;
+    },
+    branch(repo, name) {
+      const refs = once(`br:${repo}`, () => {
+        const out = new Map<string, { merged: boolean }>();
+        // Oldest PR first, so a branch's latest PR decides whether it merged; a branch only ever targeted never did.
+        for (const r of m.all<any>('SELECT head_ref, base_ref, merged FROM pull WHERE repo=? ORDER BY number', repo)) {
+          if (r.base_ref && !out.has(r.base_ref.toLowerCase())) out.set(r.base_ref.toLowerCase(), NOT_MERGED);
+          if (r.head_ref) out.set(r.head_ref.toLowerCase(), r.merged ? MERGED : NOT_MERGED);
+        }
+        return out;
+      });
+      return refs.get(name.toLowerCase()) ?? null;
     },
     reviews: (repo, n) => once(`rv:${repo}#${n}`, () =>
       m.all<any>('SELECT * FROM review WHERE repo=? AND number=? ORDER BY submitted_at, id', repo, n).map((r): Review => ({

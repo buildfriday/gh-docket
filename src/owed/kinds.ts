@@ -41,9 +41,32 @@ export const ourTimes = (q: Query, refs: Ref[]): string[] => ourWords(q, refs).f
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** The text names this value: not as part of a longer name (`38-x` is not `38-x-2`), case aside. */
 const names = (text: string, value: string) => new RegExp(`(?<![\\w./-])${escape(value)}(?![\\w/-])`, 'i').test(text);
-/** Did we answer this ask after it was made: with a reply, or with a routine note whose every captured value the ask names. */
-export const answered = (words: Said[], ask: { at: string; body: string }) => words.some(s => s.at > ask.at
-  && (s.names === null || (s.names.length > 0 && s.names.every(v => names(ask.body, v)))));
+const lower = (s: string) => s.toLowerCase();
+
+/**
+ * The branches an ask names in backticks: names a PR in these repos heads or targets, or that match
+ * owed.branchNames (branches no PR names, such as test branches). A file path or a symbol in backticks is no branch.
+ */
+function namedBranches(q: Query, repos: string[], body: string): string[] {
+  const patterns = ((q.settings as { branchNames?: string[] }).branchNames ?? []).map(p => new RegExp(p));
+  const ticked = new Set([...body.matchAll(/`([^`\n]+)`/g)].map(m => m[1].trim()));
+  return [...ticked].filter(name => patterns.some(p => p.test(name)) || repos.some(r => q.branch(r, name)));
+}
+
+/**
+ * Did we answer this ask after it was made? A reply does. Routine notes do when each names only what the ask names
+ * and, between them, they name every branch the ask names, but for a branch whose PR has merged: an ask for merges
+ * into several branches isn't done at the first. An ask that names no branch is done at its first such note.
+ */
+export function answered(q: Query, repos: string[], words: Said[], ask: { at: string; body: string }): boolean {
+  const after = words.filter(s => s.at > ask.at);
+  if (after.some(s => s.names === null)) return true;
+  const notes = after.filter(s => s.names!.length > 0 && s.names!.every(v => names(ask.body, v)));
+  if (!notes.length) return false;
+  const reported = new Set(notes.flatMap(s => s.names!.map(lower)));
+  return namedBranches(q, repos, ask.body).every(b => reported.has(lower(b)) || repos.some(r => q.branch(r, b)?.merged));
+}
+const reposOf = (refs: Ref[]) => [...new Set(refs.map(r => r.repo))];
 
 /**
  * Did we push real work after `sha`? Compares SHAs, not dates: a later non-merge commit by us in the PR's
@@ -94,6 +117,7 @@ export const reviewRound: Kind = {
       const cards = q.cardsFor(pr.repo, pr.number).filter(c => q.thread(c.repo, c.number));
       const prSaid = ourWords(q, [{ repo: pr.repo, number: pr.number }]);
       const ours = [...prSaid, ...ourWords(q, cards)];
+      const repos = reposOf([pr, ...cards]);
       const openBy = new Map<string, ItemDraft>();
       const window = reviewWindow(q);
       for (const r of q.reviews(pr.repo, pr.number)) {
@@ -101,7 +125,7 @@ export const reviewRound: Kind = {
         const mine = threads.filter(t => t.comments.some(c => c.reviewId === r.id));
         const opens = r.state === 'CHANGES_REQUESTED' || (r.state === 'COMMENTED' && (!!r.body.trim() || mine.some(t => !t.resolved)));
         if (!opens) continue;
-        if (answered(ours, { at: r.submittedAt, body: r.body })) continue;
+        if (answered(q, repos, ours, { at: r.submittedAt, body: r.body })) continue;
         if (mine.length && mine.every(t => t.resolved)) continue;
         if (r.commit ? pushedAfter(q, commits, pull.headSha, r.commit) : committedAfter(q, commits, r.submittedAt)) continue;
         const open = mine.filter(t => !t.resolved).length;
@@ -121,14 +145,15 @@ export const reviewRound: Kind = {
       }
       for (const card of cards) {
         const cardThread = q.thread(card.repo, card.number);
-        const cardSaid = ourWords(q, [card]);
+        // Our words on this card and on the PR, not on the PR's other cards.
+        const said = [...prSaid, ...ourWords(q, [card])];
         for (const c of q.comments(card.repo, card.number)) {
           if (q.isUs(c.author) || q.isBot(c.author) || c.createdAt < pr.createdAt) continue;
           // As for a mention: the card closing after the comment answers it.
           if (closedAfter(cardThread, c)) continue;
           if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
           const ask = { at: c.createdAt, body: c.body };
-          if (answered(prSaid, ask) || answered(cardSaid, ask)) continue;
+          if (answered(q, repos, said, ask)) continue;
           if (committedAfter(q, commits, c.createdAt)) continue;
           // A reviewer's card comment beside their open review is the same feedback: one item.
           const review = openBy.get((c.author ?? '').toLowerCase());
@@ -162,7 +187,7 @@ function openMentions(q: Query, checkReactions: boolean): Array<{ c: Comment; dr
   const days = Number((q.settings as { mentionDays?: number }).mentionDays ?? 30);
   const since = new Date(q.now - days * DAY).toISOString();
   const out: Array<{ c: Comment; draft: ItemDraft }> = [];
-  const spokeCache = new Map<string, Said[]>();
+  const spokeCache = new Map<string, { said: Said[]; repos: string[] }>();
   for (const c of q.commentsSince(since, { mentioning: true })) {
     if (q.isUs(c.author) || q.isBot(c.author)) continue;
     if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
@@ -172,9 +197,10 @@ function openMentions(q: Query, checkReactions: boolean): Array<{ c: Comment; dr
     const key = `${c.repo}#${c.number}`;
     if (!spokeCache.has(key)) {
       const conversation = [{ repo: c.repo, number: c.number }, ...q.prsFor(c.repo, c.number), ...q.cardsFor(c.repo, c.number)];
-      spokeCache.set(key, ourWords(q, conversation));
+      spokeCache.set(key, { said: ourWords(q, conversation), repos: reposOf(conversation) });
     }
-    if (answered(spokeCache.get(key)!, { at: c.createdAt, body: c.body })) continue;
+    const { said, repos } = spokeCache.get(key)!;
+    if (answered(q, repos, said, { at: c.createdAt, body: c.body })) continue;
     if (checkReactions) {
       const p = q.probe(reactionKey(c));
       // Any reaction from us answers it except 👀, which says "on it", not "settled".

@@ -47,6 +47,7 @@ The token is shared with anything else that uses the same account. `apiFloor` is
 | `owed.mentionDays` | 30 | Older unanswered mentions are out of scope. |
 | `owed.reviewDays` | 90 | A review round, a review request or a pack review older than this goes to the backlog, with its date. A request dates from the latest request to that reviewer. |
 | `owed.fyiPatterns` | `[]` | Regexes: a comment matching one needs nothing. |
-| `owed.notReplyPatterns` | `[]` | Regexes for your own routine notes, which don't count as a reply. A note does answer an ask that names every value its pattern captures: with ``"^Merged `([^`]+)` into `([^`]+)`"``, "Merged \`main\` into \`fix-login\`" answers "please merge main into fix-login" and nothing else. |
+| `owed.notReplyPatterns` | `[]` | Regexes for your own routine notes, which don't count as a reply. A note does answer an ask that names every value its pattern captures: with ``"^Merged `([^`]+)` into `([^`]+)`"``, "Merged \`main\` into \`fix-login\`" answers "please merge main into fix-login" and nothing else. An ask that names several branches in backticks is answered once notes name each of them, or its PR has merged: "merge \`main\` into \`a\` and \`b\`" waits for both. |
+| `owed.branchNames` | `[]` | Regexes for branches no PR in the mirror heads or targets, such as test branches, so an ask naming one in backticks waits for a note naming it. Other backticked names count as branches when a PR heads or targets them. |
 | `owed.packs` | `[]` | Paths of pack modules (`docs/packs.md`). |
 | `owed.settings` | `{}` | Passed to packs untouched. |

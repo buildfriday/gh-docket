@@ -135,10 +135,10 @@ export function checkedAt(m: Mirror, keys: string[]): string | null {
 
 /** The Query kinds see for one person: the pack's settings plus the core's owed knobs. */
 export function queryFor(m: Mirror, config: Config, loaded: Loaded, who: string, now = Date.now(), memo?: Map<string, unknown>) {
-  const { mentionDays, reviewDays, fyiPatterns, notReplyPatterns } = config.owed;
+  const { mentionDays, reviewDays, fyiPatterns, notReplyPatterns, branchNames } = config.owed;
   return makeQuery(m, {
     who, us: usFor(who, loaded.agents), bots: loaded.bots, now, memo, defaultRepo: config.defaultRepo?.toLowerCase() ?? null,
-    settings: { ...config.owed.settings, mentionDays, reviewDays, fyiPatterns, notReplyPatterns },
+    settings: { ...config.owed.settings, mentionDays, reviewDays, fyiPatterns, notReplyPatterns, branchNames },
   });
 }
 

@@ -55,6 +55,8 @@ export interface Query {
   /** `mentioning` keeps comments containing an @; `issueOnly` leaves out review comments. */
   commentsSince(since: string, filter?: { repo?: string; author?: string; mentioning?: boolean; issueOnly?: boolean }): Comment[];
   pull(repo: string, number: number): Pull | null;
+  /** A branch some PR in the repo heads or targets, case aside, or null. `merged` when the latest PR from it merged. */
+  branch(repo: string, name: string): { merged: boolean } | null;
   reviews(repo: string, number: number): Review[];
   reviewThreads(repo: string, number: number): ReviewThread[];
   /** Recent commits, oldest first. `parents > 1` is a merge commit. */

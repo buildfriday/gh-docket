@@ -53,6 +53,8 @@ export interface Config {
     fyiPatterns: string[];
     /** Regexes for our own routine notes (a merge report, say): they are not a reply to anyone. */
     notReplyPatterns: string[];
+    /** Regexes for branch names no PR heads or targets (test branches, say), so an ask naming one waits for a note naming it. */
+    branchNames: string[];
     /** ES modules exporting `kinds`. Loaded by path. */
     packs: string[];
     /** Pack-specific settings, passed through untouched. */
@@ -72,7 +74,7 @@ function defaults(storeDir: string): Config {
     seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null,
     owed: {
       who: null, agents: {}, bots: [], mentionDays: 30, reviewDays: 90,
-      fyiPatterns: [], notReplyPatterns: [], packs: [], settings: {},
+      fyiPatterns: [], notReplyPatterns: [], branchNames: [], packs: [], settings: {},
     },
   };
 }
