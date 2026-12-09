@@ -2,7 +2,7 @@
 
 `gh-docket owed` lists what people on GitHub are waiting on someone for. Three kinds come built in:
 
-- **Unanswered mentions.** A mention is answered when that person comments on its thread (or on the PR or card linked to it), when they react to the comment with anything but 👀 (which says "on it"), or when the thread is closed after it. So a mention someone else settled clears with a 👍, and the asker sees it.
+- **Unanswered mentions.** A mention is answered when that person comments on its thread (or on the PR or card linked to it), when they react to the comment with anything but 👀 (which says "on it"), or when the thread is closed after it. So a mention someone else settled clears with a 👍, and the asker sees it. A routine note (`owed.notReplyPatterns`) answers only the ask it reports doing.
 - **Review rounds to answer.** A review that asked for changes, or commented, on your PR, until you reply after it or push a new commit.
 - **Requested reviews**, dated from the latest request to you.
 

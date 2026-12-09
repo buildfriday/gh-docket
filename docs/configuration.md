@@ -47,6 +47,6 @@ The token is shared with anything else that uses the same account. `apiFloor` is
 | `owed.mentionDays` | 30 | Older unanswered mentions are out of scope. |
 | `owed.reviewDays` | 90 | A review round, a review request or a pack review older than this goes to the backlog, with its date. A request dates from the latest request to that reviewer. |
 | `owed.fyiPatterns` | `[]` | Regexes: a comment matching one needs nothing. |
-| `owed.notReplyPatterns` | `[]` | Regexes for your own routine notes, which don't count as a reply. |
+| `owed.notReplyPatterns` | `[]` | Regexes for your own routine notes, which don't count as a reply. A note does answer an ask that names every value its pattern captures: with ``"^Merged `([^`]+)` into `([^`]+)`"``, "Merged \`main\` into \`fix-login\`" answers "please merge main into fix-login" and nothing else. |
 | `owed.packs` | `[]` | Paths of pack modules (`docs/packs.md`). |
 | `owed.settings` | `{}` | Passed to packs untouched. |

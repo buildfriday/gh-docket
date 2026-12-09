@@ -2,26 +2,48 @@ import type { Comment, Commit, ItemDraft, Kind, Probe, Query, Ref, Review } from
 
 const DAY = 86_400_000;
 
-/** Our comment counts as a reply unless it is one of our routine notes (config owed.notReplyPatterns). */
-export function isReply(q: Query, body: string): boolean {
+/**
+ * What one of our comments does for an ask: null when it is a reply, which answers anything before it, or the values
+ * a routine-note pattern (config owed.notReplyPatterns) captured from it. A routine note isn't a reply: a merge
+ * report posted after a tester's Blocked report must not hide the report. It does answer the ask it reports doing,
+ * one that names every captured value: "Merged `main` into `38-x`" answers "please merge main into 38-x". A pattern
+ * without groups captures nothing, so its notes answer nothing.
+ */
+export function noteNames(q: Query, body: string): string[] | null {
   const patterns = ((q.settings as { notReplyPatterns?: string[] }).notReplyPatterns ?? []);
-  return !patterns.some(p => new RegExp(p, 'm').test(body));
+  for (const p of patterns) {
+    const m = new RegExp(p, 'm').exec(body);
+    if (m) return m.slice(1).filter((v): v is string => !!v);
+  }
+  return null;
 }
+export const isReply = (q: Query, body: string): boolean => noteNames(q, body) === null;
 
-/** Times we spoke on a thread: issue comments, review comments and reviews by us. */
-export function ourTimes(q: Query, refs: Ref[]): string[] {
-  const out: string[] = [];
+/** When we spoke, and what a routine note names (null for a reply). */
+export interface Said { at: string; names: string[] | null }
+
+/** What we said on these threads: issue comments, review comments and reviews by us. */
+export function ourWords(q: Query, refs: Ref[]): Said[] {
+  const out: Said[] = [];
   for (const { repo, number } of refs) {
-    for (const c of q.comments(repo, number)) if (q.isUs(c.author) && isReply(q, c.body)) out.push(c.createdAt);
+    for (const c of q.comments(repo, number)) if (q.isUs(c.author)) out.push({ at: c.createdAt, names: noteNames(q, c.body) });
     const t = q.thread(repo, number);
     if (t?.isPr) {
-      for (const c of q.reviewComments(repo, number)) if (q.isUs(c.author)) out.push(c.createdAt);
-      for (const r of q.reviews(repo, number)) if (q.isUs(r.author) && r.submittedAt) out.push(r.submittedAt);
+      for (const c of q.reviewComments(repo, number)) if (q.isUs(c.author)) out.push({ at: c.createdAt, names: null });
+      for (const r of q.reviews(repo, number)) if (q.isUs(r.author) && r.submittedAt) out.push({ at: r.submittedAt, names: null });
     }
   }
   return out;
 }
-const anyAfter = (times: string[], at: string) => times.some(t => t > at);
+/** Times we replied on these threads; routine notes left out. */
+export const ourTimes = (q: Query, refs: Ref[]): string[] => ourWords(q, refs).filter(s => s.names === null).map(s => s.at);
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** The text names this value: not as part of a longer name (`38-x` is not `38-x-2`), case aside. */
+const names = (text: string, value: string) => new RegExp(`(?<![\\w./-])${escape(value)}(?![\\w/-])`, 'i').test(text);
+/** Did we answer this ask after it was made: with a reply, or with a routine note whose every captured value the ask names. */
+export const answered = (words: Said[], ask: { at: string; body: string }) => words.some(s => s.at > ask.at
+  && (s.names === null || (s.names.length > 0 && s.names.every(v => names(ask.body, v)))));
 
 /**
  * Did we push real work after `sha`? Compares SHAs, not dates: a later non-merge commit by us in the PR's
@@ -70,8 +92,8 @@ export const reviewRound: Kind = {
       const commits = q.commits(pr.repo, pr.number);
       const threads = q.reviewThreads(pr.repo, pr.number);
       const cards = q.cardsFor(pr.repo, pr.number).filter(c => q.thread(c.repo, c.number));
-      const prSpoke = ourTimes(q, [{ repo: pr.repo, number: pr.number }]);
-      const spoke = [...prSpoke, ...ourTimes(q, cards)];
+      const prSaid = ourWords(q, [{ repo: pr.repo, number: pr.number }]);
+      const ours = [...prSaid, ...ourWords(q, cards)];
       const openBy = new Map<string, ItemDraft>();
       const window = reviewWindow(q);
       for (const r of q.reviews(pr.repo, pr.number)) {
@@ -79,7 +101,7 @@ export const reviewRound: Kind = {
         const mine = threads.filter(t => t.comments.some(c => c.reviewId === r.id));
         const opens = r.state === 'CHANGES_REQUESTED' || (r.state === 'COMMENTED' && (!!r.body.trim() || mine.some(t => !t.resolved)));
         if (!opens) continue;
-        if (anyAfter(spoke, r.submittedAt)) continue;
+        if (answered(ours, { at: r.submittedAt, body: r.body })) continue;
         if (mine.length && mine.every(t => t.resolved)) continue;
         if (r.commit ? pushedAfter(q, commits, pull.headSha, r.commit) : committedAfter(q, commits, r.submittedAt)) continue;
         const open = mine.filter(t => !t.resolved).length;
@@ -99,12 +121,14 @@ export const reviewRound: Kind = {
       }
       for (const card of cards) {
         const cardThread = q.thread(card.repo, card.number);
+        const cardSaid = ourWords(q, [card]);
         for (const c of q.comments(card.repo, card.number)) {
           if (q.isUs(c.author) || q.isBot(c.author) || c.createdAt < pr.createdAt) continue;
           // As for a mention: the card closing after the comment answers it.
           if (closedAfter(cardThread, c)) continue;
           if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
-          if (anyAfter(prSpoke, c.createdAt) || anyAfter(ourTimes(q, [card]), c.createdAt)) continue;
+          const ask = { at: c.createdAt, body: c.body };
+          if (answered(prSaid, ask) || answered(cardSaid, ask)) continue;
           if (committedAfter(q, commits, c.createdAt)) continue;
           // A reviewer's card comment beside their open review is the same feedback: one item.
           const review = openBy.get((c.author ?? '').toLowerCase());
@@ -138,7 +162,7 @@ function openMentions(q: Query, checkReactions: boolean): Array<{ c: Comment; dr
   const days = Number((q.settings as { mentionDays?: number }).mentionDays ?? 30);
   const since = new Date(q.now - days * DAY).toISOString();
   const out: Array<{ c: Comment; draft: ItemDraft }> = [];
-  const spokeCache = new Map<string, string[]>();
+  const spokeCache = new Map<string, Said[]>();
   for (const c of q.commentsSince(since, { mentioning: true })) {
     if (q.isUs(c.author) || q.isBot(c.author)) continue;
     if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
@@ -148,9 +172,9 @@ function openMentions(q: Query, checkReactions: boolean): Array<{ c: Comment; dr
     const key = `${c.repo}#${c.number}`;
     if (!spokeCache.has(key)) {
       const conversation = [{ repo: c.repo, number: c.number }, ...q.prsFor(c.repo, c.number), ...q.cardsFor(c.repo, c.number)];
-      spokeCache.set(key, ourTimes(q, conversation));
+      spokeCache.set(key, ourWords(q, conversation));
     }
-    if (anyAfter(spokeCache.get(key)!, c.createdAt)) continue;
+    if (answered(spokeCache.get(key)!, { at: c.createdAt, body: c.body })) continue;
     if (checkReactions) {
       const p = q.probe(reactionKey(c));
       // Any reaction from us answers it except 👀, which says "on it", not "settled".

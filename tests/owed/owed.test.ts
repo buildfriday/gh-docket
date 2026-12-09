@@ -177,6 +177,25 @@ describe('card comment on our PR', () => {
     m.close();
   });
 
+  it('is answered by a routine note that reports doing what it asked: one naming every value the pattern captures', () => {
+    const m = store();
+    const config = resolveConfig({ ...loadConfig(), owed: { ...loadConfig().owed, notReplyPatterns: ['^Merged `([^`]+)` into `([^`]+)`'] } });
+    const ids = () => computeOwed(m, config, loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
+    pr(m, 37, 'agent-a', 'c1');
+    commit(m, 37, 'c1', 1, 'agent-a', T(2));
+    card(m, 37, 38);
+    comment(m, 38, 921, 'rev-b', '@dev-a `38-stay-line` conflicts with main, so it is not on `test-a`. Please merge main into the branch, then into `test-a`.', T(3));
+    comment(m, 38, 922, 'rev-b', '@dev-a the empty state still shows a spinner', T(3, 13));
+    expect(ids()).toEqual(['review-round:37:921', 'review-round:37:922']);
+    comment(m, 38, 923, 'agent-a', 'Merged `main` into `38-stay-line` (12 commits, 3 conflict files).', T(4));
+    // The note names both branches the merge ask named; the spinner ask names neither, so it still waits.
+    expect(ids()).toEqual(['review-round:37:922']);
+    // A branch whose name is only the start of the one asked about is another branch.
+    m.run("UPDATE comment SET body='Merged `main` into `38-stay`.' WHERE id=923");
+    expect(ids()).toEqual(['review-round:37:921', 'review-round:37:922']);
+    m.close();
+  });
+
   const card = (m: Mirror, prNumber: number, number: number) => {
     m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,0,'open','Card','dev-a',?,?,?,?)`,
       REPO, number, number, T(1), T(9), `https://github.com/${REPO}/issues/${number}`, m.next());
