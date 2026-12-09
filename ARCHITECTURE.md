@@ -45,14 +45,22 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
    - **The board** (GraphQL): a two-day incremental pull every pass, plus an hourly full pull that removes items gone from the board.
    - **The open-PR scan and detail** (GraphQL).
    - **The decisive recheck** (REST): every probe answer that decides `owed.who`'s list.
-3. **Probes.** New questions first, then rechecks of older answers, within `maxProbes`.
-4. **Backfill**, only with `--backfill`: older history, then detail for closed PRs.
+3. **Rereads.** Threads whose stored row other facts contradict, read one at a time (below).
+4. **Probes.** New questions first, then rechecks of older answers, within `maxProbes`.
+5. **Backfill**, only with `--backfill`: older history, then detail for closed PRs.
 
 ### Feeds
 
 A feed walks forward by `updated` from its stored cursor. Every request is page 1 of `since = cursor - 1s`, so there's no deep pagination, and an item edited mid-walk moves ahead of the cursor and is read later. The cursor moves in the same transaction as the rows it covers. A page whose 100 rows all share one second is paged within that second. The walk leaves that second only once two enumerations in a row find the same ids, because an edit between page requests can shift a row into a page already read. In the steady state the request is conditional on its ETag, so a quiet repo costs a free 304.
 
 Head feeds start `seedDays` back. Backfill feeds walk older history and stop where the head feed starts. That start is one stored value per feed, so no rows fall between the two.
+
+The issue list sorts and filters by an index that can lag the issue itself, by minutes and, during an outage, by hours. A row whose index catches up after the cursor has passed its time is never listed again, and neither is an edit made in the same second as the row's last read, since it doesn't move `updated_at`. So after the issues feed catches up, one more request reads the list newest first from 30 minutes behind the cursor (`trail:<repo>` in `status`), and the pass then rereads the rows other facts contradict:
+
+- **A comment newer than its thread's row.** A new comment moves its issue's `updated_at`, and the comments feed doesn't lag this way, so the row missed an update.
+- **A PR stored as open that a complete open-PR scan doesn't list.** It closed or merged. Its detail is read again too: leaving the scan, it left the only path that read its detail.
+
+Each is a GET of the one issue (a GraphQL batch for the detail), at most 20 a pass, newest evidence first. An issue that moved to another repo answers from its new home and is reported, not stored. `reread` in `status` holds the last pass's count and failures.
 
 ### PR detail
 

@@ -1,11 +1,11 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Mirror } from '../../src/mirror/store.js';
 import { syncPass, feedAgeMs } from '../../src/mirror/sync.js';
 import { loadConfig, resolveConfig } from '../../src/config.js';
-import { fakeGitHub, at } from './fake-github.js';
+import { fakeGitHub, at, issue } from './fake-github.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
@@ -149,6 +149,95 @@ it('a backfill run before the first head sync stops where the head later starts,
   const m = Mirror.reader(config.store);
   expect(m.get<{ n: number }>('SELECT count(*) n FROM thread')!.n).toBe(150);
   m.close();
+});
+
+describe('rows the issue list leaves behind the cursor', () => {
+  // GitHub's issue list sorts and filters by an index that can lag the issue: a row whose index catches up after
+  // the feed's cursor has passed its time is never listed again. Each case lags further than the trailing look,
+  // except the same-second edit, which has nothing else to show it.
+  const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const H = 3_600_000, cursor = iso(10 * 60_000);
+  const limits = { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600) };
+  const prDetail = (n: number, over: Record<string, unknown>) => ({
+    number: n, id: `PR_${n}`, isDraft: false, state: 'OPEN', merged: false, mergedAt: null, updatedAt: iso(H), reviewDecision: null,
+    headRefName: `${n}-branch`, headRefOid: 'h1', baseRefName: 'main', author: { __typename: 'User', login: 'dev-a' },
+    reviewRequests: { pageInfo: { hasNextPage: false }, nodes: [] }, timelineItems: { nodes: [] },
+    reviews: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+    commits: { totalCount: 0, nodes: [] }, closingIssuesReferences: { pageInfo: { hasNextPage: false }, nodes: [] }, ...over,
+  });
+  /** GraphQL answering the open-PR scan with `open` and a detail read from `detail`. */
+  const graphql = (open: number[], detail: Record<number, unknown>) => (url: URL, init?: RequestInit) => {
+    if (url.pathname !== '/graphql') return undefined;
+    const { query } = JSON.parse(String(init!.body));
+    if (query.includes('pullRequests(states: OPEN')) {
+      const nodes = open.map(number => ({ number, headRefOid: 'h1', updatedAt: iso(H), reviewDecision: null, isDraft: false, reviews: { totalCount: 0 }, reviewThreads: { totalCount: 0 } }));
+      return Response.json({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }, { headers: limits });
+    }
+    const repository = Object.fromEntries([...query.matchAll(/p(\d+): pullRequest/g)].map(([, n]) => [`p${n}`, detail[Number(n)] ?? null]));
+    return Response.json({ data: { repository } }, { headers: limits });
+  };
+  /** A store whose feeds caught up at `cursor`, holding these threads as last read. */
+  function caughtUp(threads: Array<{ number: number; pr?: boolean; updated: string; assignees?: string[] }>) {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-lag-')); dirs.push(d);
+    process.env.GH_DOCKET_SYNC_TEST_TOKEN = 'fixture';
+    const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), repos: ['acme/widgets'], token: { env: 'GH_DOCKET_SYNC_TEST_TOKEN' }, owed: { ...loadConfig().owed, packs: [] } });
+    const m = Mirror.writer(config.store);
+    for (const f of ['issues', 'comments', 'review_comments']) m.run('INSERT INTO source (key, cursor, caught_up_at) VALUES (?,?,?)', `${f}:acme/widgets`, cursor, cursor);
+    m.run("INSERT INTO source (key, done) VALUES ('open:acme/widgets', 1)");
+    for (const t of threads) {
+      m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES ('acme/widgets',?,?,?,'open',?,'someone','2026-01-01T00:00:00Z',?,'u',?)`,
+        t.number, 100 + t.number, t.pr ? 1 : 0, `Thread ${t.number}`, t.updated, m.next());
+      for (const a of t.assignees ?? []) m.run("INSERT INTO thread_assignee VALUES ('acme/widgets',?,?)", t.number, a);
+      if (t.pr) m.run(`INSERT INTO pull (repo, number, author, head_sha, draft, state, merged, detail_at, seq) VALUES ('acme/widgets',?,'dev-a','h1',0,'OPEN',0,?,?)`, t.number, t.updated, m.next());
+    }
+    return { config, m };
+  }
+  const read = <T>(config: { store: string }, sql: string, ...p: Array<string | number>) => {
+    const r = Mirror.reader(config.store);
+    try { return r.all<T>(sql, ...p); } finally { r.close(); }
+  };
+  // Another thread updated at the cursor: what the list does show.
+  const latest = { id: 106, number: 6, updated_at: cursor };
+
+  it('closes a PR that merged while the list lagged, once the open-PR scan stops listing it', async () => {
+    const { config, m } = caughtUp([{ number: 5, pr: true, updated: iso(3 * H) }]);
+    m.close();
+    const merged = iso(2 * H);
+    const gh = fakeGitHub({
+      issues: [{ id: 105, number: 5, state: 'closed', updated_at: merged, closed_at: merged, pr: { merged_at: merged }, indexed_at: iso(3 * H) }, latest],
+      override: graphql([], { 5: prDetail(5, { state: 'MERGED', merged: true, mergedAt: merged, updatedAt: merged }) }),
+    });
+    expect((await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch })).ok).toBe(true);
+    expect(read(config, 'SELECT state, merged_at FROM thread WHERE number=5')).toEqual([{ state: 'closed', merged_at: merged }]);
+    expect(read(config, 'SELECT state, merged FROM pull WHERE number=5')).toEqual([{ state: 'MERGED', merged: 1 }]);
+  });
+
+  it('reads a thread again when a comment is newer than its row, and never stores an issue that moved elsewhere', async () => {
+    const { config, m } = caughtUp([{ number: 8, updated: iso(3 * H), assignees: ['dev-a'] }, { number: 10, updated: iso(3 * H) }]);
+    for (const n of [8, 10]) {
+      m.run(`INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,'acme/widgets',?,'dev-a','Over to you',?,?,'u',?)`,
+        800 + n, n, iso(2 * H), iso(2 * H), m.next());
+    }
+    m.close();
+    const transferred = { ...issue({ id: 110, number: 293, updated_at: iso(H) }), repository_url: 'https://api.github.com/repos/acme/elsewhere' };
+    const gh = fakeGitHub({
+      issues: [{ id: 108, number: 8, updated_at: iso(2 * H - 1000), assignees: ['dev-b'], indexed_at: iso(3 * H) }, latest],
+      override: url => url.pathname === '/repos/acme/widgets/issues/10' ? Response.json(transferred, { headers: limits }) : undefined,
+    });
+    await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch });
+    expect(read(config, 'SELECT login FROM thread_assignee WHERE number=8')).toEqual([{ login: 'dev-b' }]);
+    expect(read(config, 'SELECT number, updated_at FROM thread WHERE number IN (10, 293)')).toEqual([{ number: 10, updated_at: iso(3 * H) }]);
+  });
+
+  it('catches an edit in the same second as the last read, which leaves updated_at where it was', async () => {
+    const same = iso(15 * 60_000);
+    const { config, m } = caughtUp([{ number: 9, updated: same, assignees: ['dev-a'] }]);
+    m.close();
+    const gh = fakeGitHub({ issues: [{ id: 109, number: 9, updated_at: same, assignees: ['dev-b'] }, latest] });
+    await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch });
+    expect(read(config, 'SELECT login FROM thread_assignee WHERE number=9')).toEqual([{ login: 'dev-b' }]);
+  });
 });
 
 it("rechecks a reader's decisive answers beside the feeds, so a slow feed doesn't use up the budget first", async () => {

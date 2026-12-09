@@ -2,9 +2,11 @@ import type { Config } from '../config.js';
 import { Mirror } from './store.js';
 import { GitHub, QuotaError, GitHubError } from './github.js';
 import { WriterLock, LockTimeout, lockFile } from './lock.js';
-import { walk, ensureSource, headFeeds, backfillFeeds, openFeed, seedFeed, stamp, FeedUnavailable, headStart } from './feeds.js';
+import {
+  walk, ensureSource, headFeeds, backfillFeeds, openFeed, seedFeed, stamp, FeedUnavailable, headStart, trailIssues, contradicted, rereadThreads,
+} from './feeds.js';
 import type { Feed, SeedQuery } from './feeds.js';
-import { scanOpen, staleFromScan, fetchDetail, resolvedSince } from './detail.js';
+import { scanOpen, staleFromScan, fetchDetail, resolvedSince, BATCH } from './detail.js';
 import { syncBoard } from './board.js';
 import { listOf, probePhase, recheckDecisive } from './probe-phase.js';
 import { pool } from './pool.js';
@@ -110,6 +112,16 @@ function recordError(m: Mirror, key: string, e: unknown): void {
   m.run(`INSERT INTO source (key, last_error, last_attempt) VALUES (?,?,?)
     ON CONFLICT(key) DO UPDATE SET last_error=excluded.last_error, last_attempt=excluded.last_attempt`, key, message.slice(0, 300), now());
 }
+/** A source that only `status` shows: when it last ran, how many rows, and what went wrong, if anything. */
+function recordRun(m: Mirror, key: string, rows: number, error: string | null): void {
+  const at = now();
+  m.run(`INSERT INTO source (key, last_attempt, last_success, caught_up_at, rows, calls, last_error) VALUES (?,?,?,?,?,1,?)
+    ON CONFLICT(key) DO UPDATE SET last_attempt=excluded.last_attempt, last_success=excluded.last_success,
+    caught_up_at=excluded.caught_up_at, rows=excluded.rows, calls=calls+1, last_error=excluded.last_error`,
+    key, at, at, at, rows, error?.slice(0, 300) ?? null);
+}
+/** Threads and closed-PR detail one pass reads again: the first catch-up after an index outage spreads over passes. */
+const REREAD_CAP = 20;
 
 /**
  * One collector pass, under the writer lock. Every source records its own success or error, so a
@@ -166,6 +178,8 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
     const seeds: SeedQuery[] = loaded.seeds;
     const branchPattern = config.branchPattern ? new RegExp(config.branchPattern) : null;
     const unreadable = new Set<string>();
+    /** Each repo's open PRs, from a scan that completed this pass. */
+    const scanned = new Map<string, Set<number>>();
     let graphqlFloor: QuotaError | null = null;
 
     const runFeed = async (repo: string, feed: Feed, until: number): Promise<boolean> => {
@@ -207,7 +221,11 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
             // Where this feed's history starts; anything created after it has every comment.
             ensureSource(m!, feed.key, { cursor: headStart(m!, feed.key, seedStart) });
             if (unreadable.has(repo)) break;
-            await runFeed(repo, feed, deadline);
+            const caughtUp = await runFeed(repo, feed, deadline);
+            if (caughtUp && feed.key === `issues:${repo}` && Date.now() < deadline) {
+              try { const changed = await trailIssues(m!, gh, repo); report.changed += changed; recordRun(m!, `trail:${repo}`, changed, null); }
+              catch (e) { if (e instanceof QuotaError) throw e; recordError(m!, `trail:${repo}`, e); log(`trail:${repo}: ${(e as Error).message}`); }
+            }
           }
           if (unreadable.has(repo)) return;
           m!.run('UPDATE repo SET readable=1, error=NULL WHERE name=?', repo);
@@ -231,8 +249,10 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
         });
 
         // PR detail: the open-PR scan and the unresolved-thread check say which stored PRs no longer match.
+        // A repo whose stored detail still says OPEN is scanned too, so a PR that closed there is noticed.
         const detail = timed('scan+detail', async () => {
-          const withPrs = m!.all<{ repo: string }>("SELECT DISTINCT repo FROM thread WHERE is_pr=1 AND state='open'")
+          const withPrs = m!.all<{ repo: string }>(`SELECT DISTINCT repo FROM thread WHERE is_pr=1 AND state='open'
+              UNION SELECT DISTINCT repo FROM pull WHERE state='OPEN'`)
             .map(r => r.repo).filter(r => repos.includes(r));
           let resolved = new Map<string, Set<number>>();
           // The thread check runs beside the scans; each repo's detail waits for both.
@@ -258,6 +278,7 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
                 caught_up_at=excluded.caught_up_at, last_error=NULL, rows=excluded.rows, calls=calls+1`,
                 `scan:${repo}`, now(), now(), scan.length);
               const open = new Set(scan.map(r => r.number));
+              scanned.set(repo, open);
               const changed = staleFromScan(m!, repo, scan);
               const resolvedHere = [...(resolved.get(repo) ?? [])].filter(n => open.has(n));
               const stale = [...new Set([...changed, ...resolvedHere])];
@@ -294,6 +315,36 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
         // other users of a shared token often drain GraphQL first, and without this every owed read went stale until the reset.
         if (failures.length && failures.every(e => e instanceof QuotaError && e.floor === 'GraphQL')) graphqlFloor = failures[0];
         else if (failures.length) throw failures[0];
+
+        // Rows the issue list left behind the cursor for longer than the trailing look (an index outage held some for
+        // hours): threads a later comment contradicts, and PRs stored as open that a complete scan no longer lists.
+        // A PR that closed leaves the scan, and with it the only path that read its detail, so that is read here too.
+        if (Date.now() < deadline) await timed('reread', async () => {
+          const threads = new Map<string, Set<number>>(), pulls = new Map<string, Set<number>>();
+          const add = (map: Map<string, Set<number>>, repo: string, n: number) => { (map.get(repo) ?? map.set(repo, new Set()).get(repo)!).add(n); };
+          for (const [repo, open] of scanned) {
+            const closed = (sql: string) => m!.all<{ number: number }>(sql, repo).map(r => r.number).filter(n => !open.has(n));
+            for (const n of closed("SELECT number FROM thread WHERE repo=? AND is_pr=1 AND state='open' ORDER BY number DESC")) add(threads, repo, n);
+            for (const n of closed("SELECT number FROM pull WHERE repo=? AND state='OPEN' ORDER BY number DESC")) add(pulls, repo, n);
+          }
+          for (const { repo, number } of contradicted(m!)) if (repos.includes(repo) && !unreadable.has(repo)) add(threads, repo, number);
+          const failed: string[] = [];
+          let read = 0;
+          for (const [repo, numbers] of threads) {
+            const r = await rereadThreads(m!, gh, repo, [...numbers].slice(0, REREAD_CAP), deadline);
+            read += r.read; report.changed += r.changed;
+            failed.push(...r.failed.map(f => `${repo}${f}`));
+          }
+          if (!graphqlFloor) {
+            for (const [repo, numbers] of pulls) {
+              if (Date.now() >= deadline) break;
+              const d = await fetchDetail(m!, gh, repo, [...numbers].slice(0, BATCH), { branchPattern, deadline });
+              report.detail += d.fetched;
+              failed.push(...d.failed.map(n => `${repo}#${n}: detail`));
+            }
+          }
+          recordRun(m!, 'reread', read, failed.length ? `${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ` and ${failed.length - 5} more` : ''}` : null);
+        });
       }
 
       // Probes: kinds declare the GETs their answers need.

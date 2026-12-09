@@ -130,6 +130,75 @@ export async function walk(m: Mirror, gh: GitHub, feed: Feed, deadline: number):
   }
 }
 
+/**
+ * How far behind its cursor the issues feed looks again. GitHub's issue list sorts and filters by an index that
+ * can lag the issue itself: an issue commented at 21:08:19 was missing from `since=21:08` thirteen minutes later,
+ * then listed at its new time, behind a cursor that had moved on. An edit in the same second as the row's last read
+ * (a comment, then a reassignment) doesn't move updated_at at all. The walk never lists either row again.
+ */
+export const TRAIL_MS = 30 * 60_000;
+
+/**
+ * One page of the issue list, newest first, from TRAIL_MS behind the cursor: the rows the walk has passed but the
+ * index or the clock's one-second resolution may have hidden. Unchanged rows are no-ops, and the cursor stays put.
+ * A quiet repo's URL doesn't change, so its validator makes the look a free 304.
+ */
+export async function trailIssues(m: Mirror, gh: GitHub, repo: string): Promise<number> {
+  const cursor = m.get<{ cursor: string | null }>('SELECT cursor FROM source WHERE key=?', `issues:${repo}`)?.cursor;
+  if (!cursor) return 0;
+  const url = `repos/${repo}/issues?state=all&sort=updated&direction=desc&per_page=${PAGE}&since=${stamp(Date.parse(cursor) - TRAIL_MS)}`;
+  // One validator per repo in meta, not a row per URL: the URL moves with the cursor.
+  const key = `trail:${repo}`;
+  const held = (() => { try { return JSON.parse(m.meta(key) ?? 'null') as { url: string; etag: string } | null; } catch { return null; } })();
+  const response = await gh.get(url, { etag: held?.url === url ? held.etag : null });
+  if (response.status === 304) return 0;
+  if (response.status !== 200 || !Array.isArray(response.data)) throw new FeedUnavailable(`${key}: HTTP ${response.status}`, response.status);
+  const rows: any[] = response.data;
+  return m.tx(() => {
+    let changed = 0;
+    for (const row of rows) if (upsertThread(m, repo, row)) changed++;
+    if (response.etag) m.setMeta(key, JSON.stringify({ url, etag: response.etag }));
+    return changed;
+  });
+}
+
+/** How far back a comment is evidence that its thread's row missed an update: the window owed reads mentions in. */
+export const EVIDENCE_DAYS = 30;
+
+/**
+ * Threads whose stored row a later comment contradicts. A new comment moves its issue's updated_at (GitHub's
+ * issue answers it a second later), and the comments feed doesn't lag the way the issue list does, so a live
+ * comment newer than the row means the row missed an update the list may never show. Newest evidence first.
+ * Driven by the created_at index: about 100 ms over 30 days of a busy org's comments.
+ */
+export function contradicted(m: Mirror, now = Date.now()): Array<{ repo: string; number: number }> {
+  return m.all<{ repo: string; number: number }>(`SELECT t.repo, t.number FROM
+      (SELECT repo, number, max(created_at) at FROM comment INDEXED BY comment_created
+        WHERE created_at >= ? AND deleted=0 GROUP BY repo, number) c
+    JOIN thread t ON t.repo=c.repo AND t.number=c.number WHERE c.at > t.updated_at ORDER BY c.at DESC`,
+    stamp(now - EVIDENCE_DAYS * 86_400_000));
+}
+
+export interface RereadResult { read: number; changed: number; failed: string[] }
+
+/**
+ * Read these threads one by one and store what GitHub says now. An issue moved to another repo answers with its
+ * new home: that row belongs to neither this repo nor this number, so it is reported and not stored.
+ */
+export async function rereadThreads(m: Mirror, gh: GitHub, repo: string, numbers: number[], deadline: number): Promise<RereadResult> {
+  const result: RereadResult = { read: 0, changed: 0, failed: [] };
+  for (const n of numbers) {
+    if (Date.now() >= deadline) { result.failed.push(`#${n}: deadline`); continue; }
+    const r = await gh.get(`repos/${repo}/issues/${n}`);
+    if (r.status !== 200 || !r.data) { result.failed.push(`#${n}: HTTP ${r.status}`); continue; }
+    const home = String(r.data.repository_url ?? '').toLowerCase();
+    if (r.data.number !== n || !home.endsWith(`/repos/${repo}`)) { result.failed.push(`#${n}: moved`); continue; }
+    result.read++;
+    if (m.tx(() => upsertThread(m, repo, r.data))) result.changed++;
+  }
+  return result;
+}
+
 const q = (s: string) => encodeURIComponent(s);
 /** The query string every feed URL ends with: oldest update first, one `since` window, one page. */
 const byUpdated = (since: string, page: number) => `sort=updated&direction=asc&per_page=${PAGE}&since=${since}&page=${page}`;

@@ -1,5 +1,16 @@
 /** A synthetic GitHub for collector tests: list endpoints sorted by updated, `since` filtering, ETags. */
-export interface FakeRow { id: number; number: number; updated_at: string; title?: string; body?: string; issue_url?: string; state?: 'open' | 'closed' }
+export interface FakeRow {
+  id: number; number: number; updated_at: string; title?: string; body?: string; issue_url?: string; state?: 'open' | 'closed';
+  /**
+   * When the issue list last indexed this row: what `sort=updated` orders by and `since` filters on. GitHub's list
+   * can lag the issue itself, so this trails updated_at until the index catches up. Defaults to updated_at.
+   */
+  indexed_at?: string;
+  assignees?: string[];
+  /** Set for a PR: the REST issue's pull_request field. */
+  pr?: { merged_at: string | null };
+  closed_at?: string | null;
+}
 
 export interface FakeOptions {
   issues?: FakeRow[];
@@ -36,12 +47,19 @@ export function fakeGitHub(options: FakeOptions) {
       const page = Number(url.searchParams.get('page') ?? 1);
       const per = Number(url.searchParams.get('per_page') ?? 30);
       const open = url.searchParams.get('state') === 'open';
-      const sorted = rows.filter(r => (options.inclusive === false ? r.updated_at > since : r.updated_at >= since) && (!open || (r.state ?? 'open') === 'open'))
-        .sort((a, b) => a.updated_at.localeCompare(b.updated_at) || a.id - b.id);
+      const key = (r: FakeRow) => r.indexed_at ?? r.updated_at;
+      const sorted = rows.filter(r => (options.inclusive === false ? key(r) > since : key(r) >= since) && (!open || (r.state ?? 'open') === 'open'))
+        .sort((a, b) => key(a).localeCompare(key(b)) || a.id - b.id);
+      if (url.searchParams.get('direction') === 'desc') sorted.reverse();
       const body = sorted.slice((page - 1) * per, page * per).map(r => issue(r));
       const etag = etagOf(body);
       if ((init?.headers as Record<string, string> | undefined)?.['If-None-Match'] === etag) return new Response(null, { status: 304, headers });
       return Response.json(body, { headers: { ...headers, etag } });
+    }
+    const one = /\/repos\/[^/]+\/[^/]+\/issues\/(\d+)$/.exec(url.pathname);
+    if (one) {
+      const row = rows.find(r => r.number === Number(one[1]));
+      if (row) return Response.json(issue(row), { headers: { ...headers, etag: etagOf(issue(row)) } });
     }
     if (/\/issues\/comments$|\/pulls\/comments$/.test(url.pathname)) return Response.json([], { headers });
     return new Response('{"message":"Not Found"}', { status: 404, headers });
@@ -51,7 +69,9 @@ export function fakeGitHub(options: FakeOptions) {
 
 export function issue(r: FakeRow) {
   return { id: r.id, number: r.number, title: r.title ?? `Thread ${r.number}`, body: r.body ?? '', state: r.state ?? 'open', html_url: `https://github.com/acme/widgets/issues/${r.number}`,
-    created_at: '2026-01-01T00:00:00Z', updated_at: r.updated_at, user: { login: 'someone', type: 'User' }, assignees: [], labels: [], comments: 0 };
+    repository_url: 'https://api.github.com/repos/acme/widgets', created_at: '2026-01-01T00:00:00Z', updated_at: r.updated_at, closed_at: r.closed_at ?? null,
+    user: { login: 'someone', type: 'User' }, assignees: (r.assignees ?? []).map(login => ({ login })), labels: [], comments: 0,
+    ...(r.pr ? { pull_request: { merged_at: r.pr.merged_at } } : {}) };
 }
 
 export const at = (base: string, seconds: number) => new Date(Date.parse(base) + seconds * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
