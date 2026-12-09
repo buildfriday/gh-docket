@@ -30,13 +30,14 @@ export default {
 
 [`examples/merge-ready.mjs`](../examples/merge-ready.mjs) is a complete pack to copy from: your approved PRs, listed as "update the branch" when a compare probe says the base has moved on and as "merge" otherwise. `tests/examples.test.ts` runs it.
 
-- **`run(q)`** gets a read-only `Query`: threads, comments, PR detail, reviews, board status, stored probe answers, `sql()`, `mentions()`, `isUs()`, `isBot()`, and the pack's `settings`. It returns drafts: `repo`, `number`, `eventId` (the upstream event, part of the stable id), `title`, `openedBy`, `openedAt`, `url`, `why`. Optional fields: `section` (`owed`, `unknown` for "can't tell", `backlog`), `family`, `claims`, `related`, `probes`.
+- **`run(q)`** gets a read-only `Query`: threads, comments, PR detail, reviews, board status, stored probe answers, `sql()`, `mentions()`, `isUs()`, `isBot()`, and the pack's `settings`. It returns drafts: `repo`, `number`, `eventId` (the upstream event, part of the stable id), `title`, `openedBy`, `openedAt`, `url`, `why`. Optional fields: `section` (`owed`, `unknown` for "can't tell", `backlog`, `settled`), `family`, `claims`, `related`, `probes`.
 - **`needs`** names the sources a kind rests on: `issues`, `comments`, `review_comments`, `detail`, `board`, `probes`. When one is stale or failed, coverage says so and `owed` exits 2.
 - **Reads are shared.** One answer, and every person in `--team`, reads one snapshot. Thread, comment, review, commit and review-request reads are memoized across kinds and people, and frozen, so sorting one in place throws. Copy first (`[...q.comments(r, n)].sort(...)`).
 - **Errors are reported, not hidden.** A kind that throws becomes an error, and `owed` exits 2 naming it. A pack setting that can't be read should throw too, not return an empty list.
 - **`seeds`** are thread lists the mirror must hold before the full backfill, such as closed cards a kind reads. Coverage is incomplete until each one has been read once.
 - **`accounts`** merges into `owed.agents` and `owed.bots`. **`team`** is the roster `owed --team` reports on.
 - **Families and claims.** Items sharing a `family` (one comment, one review) collapse to the highest-priority kind, so one piece of feedback is listed once. An item's `claims` hide lower-priority items in other families. An item in the backlog never hides a live one.
+- **Settled.** A kind that knows a piece of feedback needs nothing (a QA report whose every check passed) returns it with `section: 'settled'` and a `why`. It isn't listed; it wins its family and claims as a live item does, so the built-in mention of the same comment isn't listed either. `--json` lists it under `settled`, so an item that went missing can be explained.
 
 ## The probe contract
 

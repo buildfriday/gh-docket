@@ -247,6 +247,21 @@ describe('one item per family', () => {
     expect(r.backlog.map(i => i.eventId)).toEqual(['old-claims-f2']);
     m.close();
   });
+
+  it('lets a kind settle a comment that needs nothing: the mention of it is not listed, and --json says why', () => {
+    const m = store();
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, closed_at, html_url, seq) VALUES (?,23,23,0,'closed','Card','rev-b',?,?,?,'u',?)`,
+      REPO, T(1), T(9), T(2), m.next());
+    comment(m, 23, 821, 'rev-b', 'Every check passed. @dev-a', T(9));
+    comment(m, 23, 822, 'rev-b', 'One check failed. @dev-a', T(9, 13));
+    expect(owedIds(m)).toEqual(['unanswered-mention:23:821', 'unanswered-mention:23:822']);
+    const passed = { id: 'passed-report', title: 'Passed report', next: 'nothing', section: 'settled' as const, priority: 10, needs: [], run: () => [
+      { repo: REPO, number: 23, eventId: 821, title: 'Card', openedBy: 'rev-b', openedAt: T(9), url: 'u', why: 'every check passed', family: 'comment:821' }] };
+    const r = computeOwed(m, loadConfig(), { ...loaded, kinds: [...genericKinds, passed] }, 'dev-a', NOW);
+    expect([...r.owed, ...r.unknown, ...r.backlog].map(i => `${i.kind}:${i.eventId}`)).toEqual(['unanswered-mention:822']);
+    expect(r.settled.map(i => [i.kind, i.eventId, i.why])).toEqual([['passed-report', 821, 'every check passed']]);
+    m.close();
+  });
 });
 
 describe('unanswered mention', () => {

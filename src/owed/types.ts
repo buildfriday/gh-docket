@@ -82,7 +82,11 @@ export interface Query {
   mentions(text: string | null | undefined): string[];
 }
 
-export type Section = 'owed' | 'unknown' | 'backlog';
+/**
+ * `settled`: the kind knows this feedback needs nothing (a report whose every check passed). It is never listed, and it
+ * wins its family and its claims as a live item does, so another kind's item about the same comment isn't listed either.
+ */
+export type Section = 'owed' | 'unknown' | 'backlog' | 'settled';
 export interface Item {
   kind: string; repo: string; number: number;
   /** The upstream event this item is about: a review, comment or report id. Part of the stable id. */

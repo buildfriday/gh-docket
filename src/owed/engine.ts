@@ -13,7 +13,10 @@ export interface SourceHealth {
 export interface Coverage { ok: boolean; dataAgeMs: number | null; problems: string[]; sources: SourceHealth[] }
 export interface Owed {
   who: string; us: string[]; asOf: string; coverage: Coverage;
-  owed: Item[]; unknown: Item[]; backlog: Item[]; errors: string[];
+  owed: Item[]; unknown: Item[]; backlog: Item[];
+  /** Feedback a kind says needs nothing, with why: not listed, but shown in --json so an absence can be explained. */
+  settled: Item[];
+  errors: string[];
   /** Every probe answer that decided a candidate, listed or not, with when it was fetched (null: never answered). */
   evidence: Array<{ key: string; checkedAt: string | null }>;
 }
@@ -183,7 +186,7 @@ function computeIn(m: Mirror, config: Config, loaded: Loaded, who: string, now: 
     } catch (e) { errors.push(`${kind.id}: ${(e as Error).message}`); }
   }
   // One item per piece of feedback: within a family the highest priority kind wins, except that a live item
-  // (owed or can't tell) always beats a backlog one, so an old round past the window can't hide a fresh ask.
+  // (owed, can't tell or settled) always beats a backlog one, so an old round past the window can't hide a fresh ask.
   const live = (i: Item) => i.section !== 'backlog';
   const beats = (a: Item, b: Item) => live(a) !== live(b) ? live(a) : (a.priority ?? 0) > (b.priority ?? 0);
   const best = new Map<string, Item>();
@@ -211,7 +214,7 @@ function computeIn(m: Mirror, config: Config, loaded: Loaded, who: string, now: 
   const covered = answerCoverage(coverage(m, loaded, config, now), [...owed, ...unknown], evidence, config.freshnessMs, now);
   return {
     who, us: [...us], asOf: new Date(now).toISOString(), coverage: covered,
-    owed, unknown, backlog: items.filter(i => i.section === 'backlog'), errors, evidence,
+    owed, unknown, backlog: items.filter(i => i.section === 'backlog'), settled: items.filter(i => i.section === 'settled'), errors, evidence,
   };
 }
 

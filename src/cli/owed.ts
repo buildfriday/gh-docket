@@ -118,7 +118,7 @@ export async function owed(
     const withId = (i: Item) => ({ id: stableId(i), ...i });
     run.write(JSON.stringify({
       ...result, sync, localJoin: { error: join.error, ms: join.ms },
-      owed: result.owed.map(withLocal), unknown: result.unknown.map(withLocal), backlog: result.backlog.map(withId),
+      owed: result.owed.map(withLocal), unknown: result.unknown.map(withLocal), backlog: result.backlog.map(withId), settled: result.settled.map(withId),
     }));
     return stale ? 2 : 0;
   }
