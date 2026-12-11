@@ -17,6 +17,8 @@ const HAS_ASSIGNEE = 'EXISTS (SELECT 1 FROM thread_assignee a WHERE a.repo=t.rep
 const LINKED_ISSUE = 'EXISTS (SELECT 1 FROM thread t WHERE t.repo=l.issue_repo AND t.number=l.issue_number AND t.is_pr=0)';
 type RequestRow = { reviewer: string; requested_at: string | null };
 const MERGED = Object.freeze({ merged: true }), NOT_MERGED = Object.freeze({ merged: false });
+type Move = { from: string | null; to: string; at: string };
+const NO_MOVES = Object.freeze([]) as unknown as Move[];
 
 const split = (v: string | null) => v ? v.split(SEP) : [];
 const toThread = (r: any, labels: string[] = split(r.labels), assignees: string[] = split(r.assignees)): Thread => ({
@@ -191,6 +193,23 @@ export function makeQuery(m: Mirror, options: QueryOptions): Query {
     }),
     boardUpdatedAt: (repo, n) => m.get<{ at: string | null }>(
       'SELECT max(updated_at) at FROM project_item WHERE repo=? AND number=? AND archived=0', repo, n)?.at ?? null,
+    // One read of every card's moves, grouped, rather than one per card: status_change has no index on the card, so
+    // a query per card would scan the whole table for each card a kind asks about. A cleared status is no move into
+    // a column; the move after it says `from: null`.
+    statusChanges(repo, n) {
+      const byCard = once('sc', () => {
+        const out = new Map<string, Move[]>();
+        const rows = m.all<{ repo: string; number: number; from_status: string | null; to_status: string; item_updated_at: string }>(
+          'SELECT repo, number, from_status, to_status, item_updated_at FROM status_change WHERE to_status IS NOT NULL ORDER BY observed_at, rowid');
+        for (const r of rows) {
+          const key = `${r.repo}#${r.number}`;
+          (out.get(key) ?? out.set(key, []).get(key)!).push(Object.freeze({ from: r.from_status, to: r.to_status, at: r.item_updated_at }));
+        }
+        for (const list of out.values()) Object.freeze(list);
+        return out;
+      });
+      return byCard.get(`${repo}#${n}`) ?? NO_MOVES;
+    },
     status: (repo, n) => m.get<{ status: string | null }>(
       'SELECT status FROM project_item WHERE repo=? AND number=? AND archived=0 ORDER BY updated_at DESC', repo, n)?.status ?? null,
     probe(key, _options) {

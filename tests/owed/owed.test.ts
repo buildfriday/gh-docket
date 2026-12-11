@@ -613,6 +613,30 @@ describe('team', () => {
   });
 });
 
+describe('board moves', () => {
+  it("reads a card's moves in the order the mirror saw them, dated by the item's change, and frozen", () => {
+    const m = store();
+    const move = (number: number, from: string | null, to: string | null, itemUpdatedAt: string, observedAt: string) =>
+      m.run('INSERT INTO status_change VALUES (?,?,?,?,?,?)', REPO, number, from, to, itemUpdatedAt, observedAt);
+    // Stored out of order: when the mirror saw each move orders them.
+    move(150, 'Review', 'Build', T(5), T(5, 14));
+    move(150, null, 'Build', T(2), T(2, 14));
+    move(151, null, 'Review', T(3), T(3, 14));
+    move(150, 'Build', 'Review', T(4), T(4, 14));
+    // A cleared status is no move into a column; the move after it starts from no status.
+    move(152, 'Build', null, T(6), T(6, 14));
+    move(152, null, 'Review', T(7), T(7, 14));
+    const q = queryFor(m, loadConfig(), loaded, 'dev-a', NOW);
+    const moves = q.statusChanges(REPO, 150);
+    expect(moves).toEqual([{ from: null, to: 'Build', at: T(2) }, { from: 'Build', to: 'Review', at: T(4) }, { from: 'Review', to: 'Build', at: T(5) }]);
+    expect(q.statusChanges(REPO, 152)).toEqual([{ from: null, to: 'Review', at: T(7) }]);
+    expect(q.statusChanges(REPO, 153)).toEqual([]);
+    // Shared with every kind and person: sorting it in place throws instead of reordering the next reader's.
+    expect(() => moves.sort((a, b) => b.at.localeCompare(a.at))).toThrow();
+    m.close();
+  });
+});
+
 describe('one snapshot', () => {
   it('judges coverage on the same commit the kinds read, not one a sync lands mid-answer', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-snap-')); dirs.push(d);

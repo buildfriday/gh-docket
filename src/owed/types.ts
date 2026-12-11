@@ -73,6 +73,12 @@ export interface Query {
   /** When the card's board item last changed, or null off the board. Its status was set no later than this. */
   boardUpdatedAt(repo: string, number: number): string | null;
   /**
+   * The card's moves into a board column, as the mirror saw them, oldest first. `from` is null when the card had no
+   * status before (first seen on the board, or its status had been cleared). `at` is when the board item last changed
+   * as of seeing the move, so the move was made no later.
+   */
+  statusChanges(repo: string, number: number): Array<{ from: string | null; to: string; at: string }>;
+  /**
    * A stored probe answer. Every answer a kind reads is evidence: its age counts toward owed's coverage
    * whether it lists an item or keeps one off the list. Pass `history: true` when only the first answer is
    * used (what was true at some past moment), so its age doesn't matter.
