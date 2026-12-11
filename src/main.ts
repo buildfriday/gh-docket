@@ -22,7 +22,7 @@ export function printSync(run: Run, r: SyncReport): void {
 
 async function dispatch(config: Config, args: string[], run: Run): Promise<number> {
   const [cmd, ...rest] = args;
-  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team']);
+  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team', 'full']);
   switch (cmd) {
     case 'status': return status(config, run, f.flags.has('json'));
     case 'sync': {
@@ -50,6 +50,7 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
       const { card } = await import('./cli/card.js');
       return card(config, run, {
         target: f.positional[0], json: f.flags.has('json'), since: flag(f, 'since'), noSync: f.flags.has('no-sync'),
+        full: f.flags.has('full'), refresh: f.flags.has('refresh'),
       });
     }
     case 'issue': {

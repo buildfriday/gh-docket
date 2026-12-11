@@ -12,7 +12,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/config.ts` | Config loading and defaults. An unknown key is an error. |
 | `src/token.ts` | Reads the token from a file, an env var or a command. Never argv. |
 | `src/db.ts` | A thin wrapper over `node:sqlite`. |
-| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens), `help.ts` (every command's help, tested against dispatch). |
+| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens and the card forms a command takes), `reads.ts` (what the card reads share), `help.ts` (every command's help, tested against dispatch). |
 | `src/mirror/store.ts` | Schema, migrations, the writer and reader connections. |
 | `src/mirror/sync.ts` | One collector pass: the order of everything below. |
 | `src/mirror/github.ts` | The GitHub client: quota floor, back-off, the reader check, the mutation guard. |
@@ -21,8 +21,9 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/mirror/board.ts` | One Projects v2 status field. |
 | `src/mirror/assignments.ts` | Who assigned whom: the issue-events feed and the timeline reads that cover history before it. |
 | `src/mirror/probes.ts`, `probe-phase.ts` | Probes: GETs that owed kinds declare. |
-| `src/mirror/reconcile.ts` | A complete read of one thread (`issue --refresh`), the only path that marks deleted comments. |
+| `src/mirror/reconcile.ts` | A complete read of one thread (`issue --refresh`, `card --refresh`), the only path that marks deleted comments. |
 | `src/mirror/lock.ts` | The cross-process writer lock. |
+| `src/mirror/health.ts` | Whether one source is current, the test owed's coverage and the reads both apply. |
 | `src/owed/` | The owed engine: `engine.ts` (items, coverage, evidence), `kinds.ts` (the generic kinds), `query.ts` (what kinds may read), `load.ts` (packs), `join.ts` (the local join), `types.ts` (the pack contract). |
 | `tests/` | Mirrors `src/`. Every test runs against a temporary store and a fake GitHub. |
 
@@ -100,7 +101,7 @@ All requests go through `GitHub` (`github.ts`):
 
 - **Freshness.** A read whose mirror is older than `freshnessMs` (5 minutes) runs one bounded pass first (`fresh.ts`). If many readers find it stale at once, each waits for the lock, looks again and does nothing if another just synced. If the pass can't run (lock, quota, error), the read answers from what it has and says how old that is. Run `gh-docket sync` on a schedule and reads never need to.
 - **Exit codes.** `0` current and complete; `2` answered, but stale or incomplete, and the output says what; `1` error.
-- `issue` and `card` read one thread and what links to it. `search` uses the FTS index. `sql` runs one read-only `SELECT`. `status` prints every source. `stats` summarizes the usage log.
+- `issue` and `card` read one thread and what links to it. Both take a card as `N`, `#N`, `REPO#N`, `OWNER/REPO#N` or a GitHub issue or pull request URL. `card` exits 2 when a part of the card it shows isn't current: the feeds, the board, the open-PR scan and detail, or a milestone its repo's seed hasn't reached. `--refresh` on either is the complete read of the one thread. `search` uses the FTS index. `sql` runs one read-only `SELECT`. `status` prints every source. `stats` summarizes the usage log.
 
 ## owed
 

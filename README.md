@@ -30,14 +30,14 @@ GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a muta
 | Command | What it answers |
 |---|---|
 | `gh-docket owed [--who LOGIN] [--team]` | What a person, or each person on a roster, owes others, grouped by next action. |
-| `gh-docket card N` | A card or PR and everything linked to it as one read: body, comments, reviews, open threads, commits, board status. |
-| `gh-docket issue OWNER/REPO#N` | One thread as JSON, with a reader token for `--since` deltas. |
+| `gh-docket card N` | A card or PR and everything linked to it as one read: body, comments, reviews, open threads, commits, board status and moves, milestone and issue type. |
+| `gh-docket issue N` | One thread as JSON, with a reader token for `--since` deltas. |
 | `gh-docket search TEXT` | Full-text search over threads, comments and reviews. |
 | `gh-docket sql QUERY` | One read-only `SELECT` against the mirror. |
 | `gh-docket sync` / `gh-docket backfill` | Keep the mirror current / walk older history. |
 | `gh-docket status` / `gh-docket stats` | Every source's freshness and errors / what commands cost. |
 
-`gh-docket --help` lists every flag, and `gh-docket CMD --help` shows one command. Every read says how old its data is, and every command exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error.
+A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` lists every flag, and `gh-docket CMD --help` shows one command. Every read says how old its data is, and every command exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error.
 
 ## Quick start
 

@@ -1,10 +1,13 @@
 import type { Config } from '../config.js';
 import { Mirror } from '../mirror/store.js';
+import { reconcile } from '../mirror/reconcile.js';
+import type { ReconcileResult } from '../mirror/reconcile.js';
 import { encodeToken, decodeToken, parseTarget } from './tokens.js';
 import { commentsComplete } from './issue.js';
 import { ensureFresh, feedAgeMs } from './fresh.js';
 import { age } from './common.js';
 import type { Run } from './common.js';
+import { cardProblems, day, milestoneOf, milestonesSeeded, shortRef } from './reads.js';
 
 const clean = (s: string | null | undefined) => (s ?? '')
   .replace(/\r/g, '')
@@ -12,13 +15,14 @@ const clean = (s: string | null | undefined) => (s ?? '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 const clip = (s: string, n: number) => s.length <= n ? s : `${s.slice(0, n)}… (+${s.length - n} chars)`;
-const day = (iso: string | null | undefined) => iso ? iso.slice(5, 16).replace('T', ' ') : '?';
 const oneLine = (s: string) => s.replace(/\s+/g, ' ');
+/** A body under a heading line: every line indented, so a multi-line body stays inside its PR's section. */
+const indent = (s: string, pad: string) => s.split('\n').map(line => line ? pad + line : line).join('\n');
 
 /** Everything about one card (or PR) and the threads linked to it, as one read. */
 export function cardData(m: Mirror, config: Config, repo: string, number: number, after = -1) {
   const thread = m.get<any>('SELECT * FROM thread WHERE repo=? AND number=?', repo, number);
-  if (!thread) throw new Error(`${repo}#${number} is not in the mirror yet`);
+  if (!thread) throw new Error(`${repo}#${number} is not in the mirror yet; --refresh reads it from GitHub`);
   const refs = new Map<string, { repo: string; number: number }>([[`${repo}#${number}`, { repo, number }]]);
   const linked = thread.is_pr
     ? m.all<any>('SELECT issue_repo repo, issue_number number FROM link WHERE pr_repo=? AND pr_number=?', repo, number)
@@ -32,12 +36,13 @@ export function cardData(m: Mirror, config: Config, repo: string, number: number
   const assignees = (r: any) =>
     m.all<{ login: string }>('SELECT login FROM thread_assignee WHERE repo=? AND number=?', r.repo, r.number).map(x => x.login);
   const status = (r: any) =>
-    m.get<{ status: string }>('SELECT status FROM project_item WHERE repo=? AND number=? AND archived=0', r.repo, r.number)?.status ?? null;
+    m.get<{ status: string }>('SELECT status FROM project_item WHERE repo=? AND number=? AND archived=0 ORDER BY updated_at DESC', r.repo, r.number)?.status ?? null;
   const card = (t: any) => ({
     repo: t.repo, number: t.number, isPr: !!t.is_pr, title: t.title, state: t.state, stateReason: t.state_reason,
     author: t.author, url: t.html_url,
     createdAt: t.created_at, updatedAt: t.updated_at, closedAt: t.closed_at, mergedAt: t.merged_at,
     labels: labels(t), assignees: assignees(t), status: status(t),
+    milestone: milestoneOf(t, milestonesSeeded(m, t.repo)), issueType: (t.issue_type ?? null) as string | null,
     body: t.seq > after ? t.body : undefined, commentsComplete: commentsComplete(m, t.repo, t), changed: t.seq > after,
   });
   const prs = threads.filter(t => t.is_pr).map(t => {
@@ -57,6 +62,7 @@ export function cardData(m: Mirror, config: Config, repo: string, number: number
           path: th.path, line: th.line, outdated: !!th.outdated, comments: list.length,
           first: first ? { author: first.author, at: first.created_at, body: clean(first.body) } : null,
           last: last ? { author: last.author, at: last.created_at } : null,
+          replies: list.slice(1).map(c => ({ author: c.author, at: c.created_at, body: clean(c.body) })),
           url: first?.html_url ?? null,
         };
       });
@@ -83,24 +89,37 @@ export function cardData(m: Mirror, config: Config, repo: string, number: number
   const removedFrom = (t: any) =>
     m.all<any>('SELECT id FROM comment WHERE repo=? AND number=? AND seq>? AND deleted=1', t.repo, t.number, after).map(c => c.id);
   const removed = after >= 0 ? threads.flatMap(removedFrom) : [];
-  return { card: card(thread), linked: threads.filter(t => t !== threads[0] && !t.is_pr).map(card), prs, comments, removed };
+  // The board moves the mirror has seen, oldest first; `at` is the board item's last change when the move was seen.
+  const columnHistory = m.all<{ from_status: string | null; to_status: string | null; item_updated_at: string | null }>(
+    'SELECT from_status, to_status, item_updated_at FROM status_change WHERE repo=? AND number=? ORDER BY observed_at, rowid', repo, number)
+    .map(r => ({ from: r.from_status, to: r.to_status, at: r.item_updated_at }));
+  return { card: card(thread), linked: threads.filter(t => t !== threads[0] && !t.is_pr).map(card), prs, comments, removed, columnHistory };
 }
 
 type CardData = ReturnType<typeof cardData>;
 
-/** The text form: the card (or what changed since the token), each PR, then the comments. */
-function writeText(run: Run, config: Config, data: CardData, after: number): void {
+const milestoneText = (m: CardData['card']['milestone']) =>
+  m === 'unknown' ? ' · milestone unknown' : m ? ` · milestone ${m.title}` : '';
+
+/** The text form: the card (or what changed since the token), each PR, then the comments. `full` prints every body whole. */
+function writeText(run: Run, config: Config, data: CardData, after: number, full: boolean): void {
   const c = data.card;
-  const ref = (r: { repo: string; number: number }) => `${r.repo === config.defaultRepo ? '' : r.repo.split('/')[1]}#${r.number}`;
+  const ref = (r: { repo: string; number: number }) => shortRef(config, r);
   const boardStatus = c.status ? ` · ${c.status}` : '';
   if (after < 0) {
     const reason = c.stateReason ? ` (${c.stateReason})` : '';
     const assignees = c.assignees.join(', ') || 'none';
+    const type = c.issueType ? ` · type ${c.issueType}` : '';
     const labels = c.labels.length ? ` · labels ${c.labels.join(', ')}` : '';
     const linkedCard = (l: CardData['linked'][number]) => `${ref(l)} ${l.state}${l.status ? ` ${l.status}` : ''}`;
     run.write(`${c.repo}#${c.number}  ${c.title}`);
-    run.write(`${c.isPr ? 'PR' : 'card'} ${c.state}${reason}${boardStatus} · by ${c.author} · assignees ${assignees}${labels}`);
+    run.write(`${c.isPr ? 'PR' : 'card'} ${c.state}${reason}${boardStatus} · by ${c.author} · assignees ${assignees}${milestoneText(c.milestone)}${type}${labels}`);
     run.write(`created ${day(c.createdAt)} · updated ${age(Date.now() - Date.parse(c.updatedAt))} ago · ${c.url}`);
+    if (data.columnHistory.length) {
+      const first = data.columnHistory[0];
+      const moves = data.columnHistory.map(h => `${h.to ?? 'no status'} ${day(h.at)}`).join(' → ');
+      run.write(`column history: ${first.from ? `${first.from} → ` : ''}${moves}`);
+    }
     if (data.linked.length) run.write(`cards: ${data.linked.map(linkedCard).join(' · ')}`);
     run.write('');
     run.write(clean(c.body) || '(no body)');
@@ -119,21 +138,28 @@ function writeText(run: Run, config: Config, data: CardData, after: number): voi
     if (!p.detailAt) run.write('   (no PR detail yet)');
     for (const r of p.reviews) {
       const head = r.onHead ? ' (head)' : '';
-      const said = r.body ? `: ${clip(oneLine(r.body), 300)}` : '';
-      run.write(`   review ${r.author} ${r.state} ${day(r.at)} on ${(r.commit ?? '?').slice(0, 7)}${head}${said}`);
+      const heading = `   review ${r.author} ${r.state} ${day(r.at)} on ${(r.commit ?? '?').slice(0, 7)}${head}`;
+      if (full) { run.write(heading + (r.body ? ':' : '')); if (r.body) run.write(indent(r.body, '      ')); }
+      else run.write(`${heading}${r.body ? `: ${clip(oneLine(r.body), 300)}` : ''}`);
     }
     if (p.openThreads.length) run.write(`   open threads (${p.openThreads.length}):`);
     for (const t of p.openThreads) {
       const outdated = t.outdated ? ' (outdated)' : '';
-      const reply = t.last && t.comments > 1 ? ` → ${t.last.author} ${day(t.last.at)}` : '';
-      const said = clip(oneLine(t.first?.body ?? ''), 200);
-      run.write(`     ${t.path}:${t.line ?? '?'}${outdated} ${t.first?.author ?? '?'}${reply} (${t.comments}): ${said}`);
+      const where = `     ${t.path}:${t.line ?? '?'}${outdated} ${t.first?.author ?? '?'}`;
+      if (full) {
+        run.write(`${where} ${day(t.first?.at)} (${t.comments}):`);
+        if (t.first?.body) run.write(indent(t.first.body, '       '));
+        for (const reply of t.replies) { run.write(`       → ${reply.author} ${day(reply.at)}:`); run.write(indent(reply.body, '         ')); }
+      } else {
+        const reply = t.last && t.comments > 1 ? ` → ${t.last.author} ${day(t.last.at)}` : '';
+        run.write(`${where}${reply} (${t.comments}): ${clip(oneLine(t.first?.body ?? ''), 200)}`);
+      }
     }
     const commit = (k: (typeof p.commits)[number]) => `${k.oid.slice(0, 7)} ${day(k.at)} ${k.author ?? '?'}${k.merge ? ' (merge)' : ''}`;
     if (after < 0 && p.commits.length) run.write(`   recent commits: ${p.commits.map(commit).join(' · ')}`);
   }
-  const shown = after < 0 ? data.comments.slice(-12) : data.comments;
-  const count = after < 0 ? `last ${shown.length} of ${data.comments.length}` : `${shown.length} new or edited`;
+  const shown = after < 0 && !full ? data.comments.slice(-12) : data.comments;
+  const count = after >= 0 ? `${shown.length} new or edited` : full ? `all ${shown.length}` : `last ${shown.length} of ${data.comments.length}`;
   const pending = c.commentsComplete ? '' : ' · older comments not mirrored yet (backfill pending)';
   run.write('');
   run.write(`── comments (${count})${pending}`);
@@ -142,16 +168,27 @@ function writeText(run: Run, config: Config, data: CardData, after: number): voi
     const [onRepo, onNumber] = k.on.split('#');
     const on = saysWhere ? ` on ${ref({ repo: onRepo, number: Number(onNumber) })}` : '';
     run.write(`[${day(k.at)}${k.edited ? ', edited' : ''}] ${k.author}${on}:`);
-    run.write(clip(k.body, 1500));
+    run.write(full ? k.body : clip(k.body, 1500));
   }
   if (data.removed.length) run.write(`removed comments: ${data.removed.join(', ')}`);
 }
 
 export async function card(
-  config: Config, run: Run, options: { target?: string; json: boolean; since?: string; noSync: boolean },
+  config: Config, run: Run,
+  options: { target?: string; json: boolean; since?: string; noSync: boolean; full?: boolean; refresh?: boolean; fetch?: typeof globalThis.fetch },
 ): Promise<number> {
   const { repo, number } = parseTarget(config, options.target);
   const sync = await ensureFresh(config, run, options.noSync);
+  let refresh: ReconcileResult | undefined;
+  if (options.refresh) {
+    refresh = await reconcile(config, repo, number, { fetch: options.fetch });
+    run.apiCalls += refresh.apiCalls;
+    if (!refresh.ok) {
+      const m = Mirror.reader(config.store);
+      const held = (() => { try { return !!m.get('SELECT 1 FROM thread WHERE repo=? AND number=?', repo, number); } finally { m.close(); } })();
+      if (!held) throw new Error(`${repo}#${number} is not in the mirror, and reading it from GitHub failed: ${refresh.error}`);
+    }
+  }
   const m = Mirror.reader(config.store);
   try {
     return m.db.transaction(() => {
@@ -163,15 +200,24 @@ export async function card(
       run.dataAgeMs = ageMs;
       const token = encodeToken(config, m.generation, query, sequence);
       const stale = ageMs === null || ageMs > config.freshnessMs;
+      const problems = cardProblems(m, config, {
+        milestoneUnknown: data.card.milestone === 'unknown' ? [data.card.repo] : [],
+        openPrRepos: data.prs.filter(p => p.state === 'open').map(p => p.repo),
+        withoutDetail: data.prs.filter(p => !p.detailAt).map(p => shortRef(config, p)),
+      });
+      if (refresh && !refresh.ok) problems.push(`refresh failed: ${refresh.error}`);
+      const code = stale || problems.length ? 2 : 0;
       if (options.json) {
-        run.write(JSON.stringify({ ...data, token, dataAgeMs: ageMs, stale, delta: after >= 0, sync }));
-        return stale ? 2 : 0;
+        run.write(JSON.stringify({ ...data, token, dataAgeMs: ageMs, stale, problems, delta: after >= 0, sync, ...(refresh ? { refresh } : {}) }));
+        return code;
       }
-      writeText(run, config, data, after);
+      writeText(run, config, data, after, !!options.full);
       const syncNote = sync && !sync.ok ? ` · sync ${sync.stoppedBy}` : '';
+      const refreshed = refresh?.ok ? ' · refreshed from GitHub' : '';
       run.write('');
-      run.write(`data ${age(ageMs)} old${stale ? ' (STALE)' : ''}${syncNote} · token ${token}`);
-      return stale ? 2 : 0;
+      for (const p of problems) run.write(`INCOMPLETE ${p}`);
+      run.write(`data ${age(ageMs)} old${stale ? ' (STALE)' : ''}${syncNote}${refreshed} · token ${token}`);
+      return code;
     })();
   } finally { m.close(); }
 }

@@ -19,27 +19,32 @@ export const COMMANDS: CommandHelp[] = [
     example: 'gh-docket owed --who dev-a --json',
   },
   {
-    name: 'card', usage: 'gh-docket card [OWNER/REPO#|REPO#|#]N [--json] [--since TOKEN] [--no-sync]',
-    about: 'One card or PR and the threads linked to it as one read: body, comments, PR reviews, open threads, commits, board status. '
-      + 'A bare N means defaultRepo; REPO# is a repo in the configured org.',
+    name: 'card', usage: 'gh-docket card TARGET [--full] [--refresh] [--json] [--since TOKEN] [--no-sync]',
+    about: 'One card or PR and the threads linked to it as one read: body, comments, PR reviews, open threads, commits, '
+      + 'board status and the column moves the mirror has seen, milestone and issue type. '
+      + 'TARGET is N or #N (defaultRepo), REPO#N (a repo in the configured org), OWNER/REPO#N, '
+      + 'or a GitHub issue or pull request URL. The text form shows the last 12 comments and clips long bodies.',
     flags: [
+      ['--full', 'every comment, review and review-thread body, unclipped (--json always carries them all)'],
+      ['--refresh', 'read the card\'s thread and comments completely from GitHub first, as issue --refresh does'],
       ['--json', 'the same as one JSON document'],
       ['--since TOKEN', 'only what changed since the read that printed TOKEN (every read prints one)'],
       ['--no-sync', 'don\'t sync first'],
     ],
-    exit: '0 current · 2 the mirror is stale'
+    exit: '0 current · 2 the mirror is stale, the board, PR scan or detail isn\'t current, the milestone seed hasn\'t finished '
+      + '(milestone unknown), or the refresh failed (each named under INCOMPLETE)'
       + ' · 1 the target can\'t be parsed, a bare N without defaultRepo, the card isn\'t in the mirror, or a bad token',
     example: 'gh-docket card widgets#42 --since <token>',
   },
   {
-    name: 'issue', usage: 'gh-docket issue OWNER/REPO#N [--comments] [--since TOKEN] [--refresh [--force]]',
+    name: 'issue', usage: 'gh-docket issue TARGET [--comments] [--since TOKEN] [--refresh [--force]]',
     about: 'One issue or PR from the mirror as JSON: the thread, its comments with --comments, how fresh they are, '
-      + 'and a reader token for --since. Always JSON.',
+      + 'and a reader token for --since. TARGET takes the forms card does. Always JSON.',
     flags: [
       ['--comments', 'include comments; exit 2 unless the mirror holds all of them'],
       ['--since TOKEN', 'only comments changed since the read that returned TOKEN ("last" is refused)'],
       ['--refresh', 'read this thread completely from GitHub first when the mirror can\'t vouch for it; '
-        + 'the only read that marks comments deleted'],
+        + 'with card --refresh, the only read that marks comments deleted'],
       ['--force', 'with --refresh, read from GitHub even when the mirror is current'],
     ],
     exit: '0 current · 2 stale, comments incomplete, or the refresh failed · 1 a bad target, a bad token, or --force without --refresh',

@@ -36,7 +36,7 @@ export async function readThread(gh: GitHub, repo: string, number: number): Prom
 
 export interface ReconcileResult { ok: boolean; error: string | null; changed: number; removed: number; apiCalls: number }
 
-/** `gh-docket issue --refresh`: the only write path that may remove comments, and only after a complete read. */
+/** `issue --refresh` and `card --refresh`: the only write path that may remove comments, and only after a complete read. */
 export async function reconcile(
   config: Config, repo: string, number: number, options: { fetch?: typeof globalThis.fetch; waitMs?: number } = {},
 ): Promise<ReconcileResult> {

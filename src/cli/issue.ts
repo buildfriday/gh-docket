@@ -3,7 +3,8 @@ import { sourceName } from '../config.js';
 import { Mirror } from '../mirror/store.js';
 import { reconcile } from '../mirror/reconcile.js';
 import type { ReconcileResult } from '../mirror/reconcile.js';
-import { encodeToken, decodeToken } from './tokens.js';
+import { encodeToken, decodeToken, parseTarget } from './tokens.js';
+import type { Target } from './tokens.js';
 import type { Run } from './common.js';
 
 /** Whether this thread's comments are all in the mirror: reconciled, created inside the head window, or backfilled. */
@@ -34,20 +35,22 @@ function validated(m: Mirror, repo: string, t: ThreadRow) {
 }
 
 /**
- * `gh-docket issue OWNER/REPO#N`: one thread from the mirror as JSON, with its freshness and a reader token for
- * `--since`. `--refresh` is a complete read of that one thread (the only path that tombstones).
+ * `gh-docket issue TARGET` (any form parseTarget reads): one thread from the mirror as JSON, with its freshness and a
+ * reader token for `--since`. `--refresh` is a complete read of that one thread (with `card --refresh`, the only path
+ * that tombstones).
  */
 export async function issue(
   config: Config, run: Run,
   options: { target?: string; comments: boolean; since?: string; refresh: boolean; force: boolean; fetch?: typeof globalThis.fetch },
 ): Promise<number> {
-  const match = /^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/.exec(options.target ?? '');
   const source = sourceName(config);
-  if (!match) {
-    run.write(JSON.stringify({ source, error: 'Expected gh-docket issue owner/repo#number', action: 'See gh-docket --help' }));
+  let target: Target;
+  try { target = parseTarget(config, options.target); }
+  catch (e) {
+    run.write(JSON.stringify({ source, error: `gh-docket issue: ${(e as Error).message}`, action: 'See gh-docket issue --help' }));
     return 1;
   }
-  const repo = match[1].toLowerCase(), number = Number(match[2]);
+  const { repo, number } = target;
   let refresh: ReconcileResult | undefined;
   try {
     if (options.force && !options.refresh) throw new Error('--force requires --refresh');

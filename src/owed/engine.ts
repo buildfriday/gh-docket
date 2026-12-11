@@ -6,10 +6,10 @@ import { makeQuery } from './query.js';
 import type { Item, Kind, Ref } from './types.js';
 import { seedKeys } from '../mirror/feeds.js';
 import { excludedRepos } from '../mirror/ingest.js';
+import { sourceHealth, problemLines } from '../mirror/health.js';
+import type { SourceHealth } from '../mirror/health.js';
 
-export interface SourceHealth {
-  key: string; ageMs: number | null; error: string | null; state: 'current' | 'stale' | 'seeding' | 'failed' | 'missing';
-}
+export type { SourceHealth };
 export interface Coverage { ok: boolean; dataAgeMs: number | null; problems: string[]; sources: SourceHealth[] }
 export interface Owed {
   who: string; us: string[]; asOf: string; coverage: Coverage;
@@ -22,9 +22,6 @@ export interface Owed {
 }
 
 type RepoRow = { name: string; readable: number; error: string | null };
-type SourceRow = {
-  caught_up_at: string | null; last_success: string | null; last_error: string | null; cursor: string | null; target: string | null; done: number;
-};
 
 /**
  * Which mirror sources a set of kinds depends on, per repo, and whether each is current. Every discovered,
@@ -56,43 +53,14 @@ export function coverage(
       for (const r of repos) { if (withPrs.has(r)) keys.push(`scan:${r}`, `detail:${r}`); }
     } else for (const r of repos) keys.push(`${need}:${r}`);
   }
-  const sources: SourceHealth[] = keys.map(key => {
-    const s = m.get<SourceRow>('SELECT caught_up_at, last_success, last_error, cursor, target, done FROM source WHERE key=?', key);
-    if (!s) return { key, ageMs: null, error: null, state: 'missing' };
-    // Removals reach the board only through a full pull, due hourly: one more than 3 hours old leaves removed cards looking current.
-    if (key === 'board' && !s.last_error && s.cursor && now - Date.parse(s.cursor) > 3 * 60 * 60_000) {
-      return { key, ageMs: now - Date.parse(s.cursor), error: 'last full pull over 3h ago', state: 'stale' };
-    }
-    // A one-time seed counts once it has finished, however long ago. So does the assignment history while no card is left.
-    if (key.startsWith('open:') || key.startsWith('seed:') || key === 'assignment-history') {
-      if (s.done) return { key, ageMs: null, error: null, state: 'current' };
-      const n = Number(s.target);
-      const left = key === 'assignment-history' && n ? `${n} card${n === 1 ? '' : 's'} left` : 'not finished';
-      return { key, ageMs: null, error: s.last_error ?? left, state: s.last_error ? 'failed' : 'seeding' };
-    }
-    const ageMs = s.caught_up_at ? now - Date.parse(s.caught_up_at) : null;
-    if (s.last_error) return { key, ageMs, error: s.last_error, state: 'failed' };
-    if (ageMs === null) return { key, ageMs, error: s.cursor ? `seeding, at ${s.cursor.slice(0, 10)}` : null, state: 'seeding' };
-    return { key, ageMs, error: null, state: ageMs > freshnessMs ? 'stale' : 'current' };
-  });
+  const sources: SourceHealth[] = keys.map(key => sourceHealth(m, key, freshnessMs, now));
   for (const r of known) {
     if (!r.readable) sources.push({ key: `repo:${r.name}`, ageMs: null, error: r.error ?? 'unreadable', state: 'failed' });
   }
   if (!repos.length) sources.push({ key: 'repos', ageMs: null, error: 'no repos mirrored yet', state: 'missing' });
   const bad = sources.filter(s => s.state !== 'current');
-  const problems: string[] = [];
-  const group = new Map<string, SourceHealth[]>();
-  for (const s of bad) { const label = `${s.state}`; (group.get(label) ?? group.set(label, []).get(label)!).push(s); }
-  const describe = (s: SourceHealth) => {
-    if (s.error) return `${s.key} (${s.error})`;
-    return s.ageMs !== null ? `${s.key} (${Math.round(s.ageMs / 60000)}m old)` : s.key;
-  };
-  for (const [state, list] of group) {
-    const more = list.length > 4 ? ` and ${list.length - 4} more` : '';
-    problems.push(`${state}: ${list.slice(0, 4).map(describe).join(', ')}${more}`);
-  }
   const ages = sources.map(s => s.ageMs).filter((a): a is number => a !== null);
-  return { ok: bad.length === 0, dataAgeMs: ages.length ? Math.max(...ages) : null, problems, sources };
+  return { ok: bad.length === 0, dataAgeMs: ages.length ? Math.max(...ages) : null, problems: problemLines(sources), sources };
 }
 
 /**
