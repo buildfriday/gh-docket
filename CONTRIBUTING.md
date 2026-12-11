@@ -39,7 +39,7 @@ Add a test for a wrong outcome someone could actually hit that existing tests mi
 - TypeScript, ES modules, Node 22's built-ins (`node:sqlite`, `fetch`). Runtime dependencies need a strong reason; there are none today.
 - Comments explain why: the mechanism, the constraint, the evidence ("people's closing remarks land within 5 s of the close and real asks from 21 s on, so the grace is 10 s"). Don't narrate what the next line does.
 - Keep per-pass cost in mind. The scheduled pass runs every few minutes for weeks: an N+1 query, an unbounded table or a request per row adds up.
-- Help text lives in `src/cli/help.ts`. A test checks that every command and flag dispatch reads is documented there.
+- Help text lives in `src/cli/help.ts`. A test checks that every command and flag dispatch reads is documented there, and that the root help has a row for every command in 25 lines or fewer.
 
 ## Commits and pull requests
 

@@ -1,4 +1,4 @@
-/** Every command, every flag, its exit codes and one example. `gh-docket --help` prints all; `gh-docket CMD --help` one. */
+/** Every command, every flag, its exit codes and one example, for `gh-docket CMD --help`. */
 export interface CommandHelp { name: string; usage: string; about: string; flags: Array<[string, string]>; exit: string; example: string }
 
 export const COMMANDS: CommandHelp[] = [
@@ -188,23 +188,58 @@ const wrap = (text: string, indent: string, width = 100): string => {
   return lines.join('\n');
 };
 
-export function helpFor(c: CommandHelp): string {
+/**
+ * The name this run was invoked as. Every alias runs the same bundle, so the entry points install.mjs writes pass their
+ * own name in GH_DOCKET_NAME; anything else is gh-docket.
+ */
+export function invokedName(env: NodeJS.ProcessEnv = process.env): string {
+  const name = env.GH_DOCKET_NAME?.trim() ?? '';
+  return /^[\w.-]{1,40}$/.test(name) ? name : 'gh-docket';
+}
+
+/** Help written for gh-docket, under another name: the command, not the config folder or the variable. */
+const renamed = (text: string, name: string) => text.replace(/\bgh-docket(?= )/g, name);
+
+export function helpFor(c: CommandHelp, name = 'gh-docket'): string {
   const flagWidth = Math.max(0, ...c.flags.map(([f]) => f.length));
-  return [
+  return renamed([
     c.usage,
     wrap(c.about, '    '),
     ...c.flags.map(([f, text]) => wrap(text, ' '.repeat(4 + flagWidth + 2), 100).replace(/^ +/, `    ${f.padEnd(flagWidth)}  `)),
     wrap(`exit: ${c.exit}`, '    '),
     `    e.g. ${c.example}`,
-  ].join('\n');
+  ].join('\n'), name);
 }
 
-export const HELP = `gh-docket: a local mirror of a GitHub org, and reads over it
+/** The root help: what you want, and the command for it. Every command dispatch runs has a row. */
+const TASKS: Array<[want: string, command: string]> = [
+  ['Whose move it is: what waits on me', 'owed [--who LOGIN] [--team]'],
+  ['One card: PRs, reviews, comments', 'card N [--full]'],
+  ['Many cards: state, column, assignees', 'cards N N...'],
+  ['Wait until one of those cards changes', 'cards N N... --since TOKEN --wait SEC'],
+  ['Cards by column, assignee, milestone', 'list --status TEXT --assignee LOGIN --milestone M'],
+  ['A comment\'s text, exactly as written', 'comment ID|URL'],
+  ['Threads matching some words', 'search TEXT'],
+  ['One thread as JSON, for scripts', 'issue N [--comments] [--since TOKEN]'],
+  ['How current the mirror is', 'status'],
+  ['Bring the mirror up to date', 'sync'],
+  ['Read history before the first sync', 'backfill'],
+  ['Anything else, as one SQL SELECT', 'sql "SELECT ..."'],
+  ['How it has been used, and how fast', 'stats'],
+];
 
-Reads sync first when the mirror is over five minutes old (bounded), and say how old their data is.
-Flags take a value as --flag VALUE or --flag=VALUE. \`gh-docket CMD --help\` shows one command.
-Config: $GH_DOCKET_CONFIG, else ~/.config/gh-docket/config.json (README.md lists the keys).
-Exit codes: 0 current and complete · 2 answered, but stale or incomplete, and the output says what
-· 1 error. Each command below says when.
-
-${COMMANDS.map(helpFor).join('\n\n')}`;
+export function rootHelp(name = 'gh-docket'): string {
+  const width = Math.max(...TASKS.map(([want]) => want.length)) + 2;
+  return [
+    `${name}: GitHub reads answered from a local mirror of one org, each saying how old it is`,
+    '',
+    `${'What you want'.padEnd(width)}Command`,
+    ...TASKS.map(([want, command]) => `${want.padEnd(width)}${name} ${command}`),
+    '',
+    'N is a number, #N, REPO#N, OWNER/REPO#N or a GitHub URL. A read prints the TOKEN for --since.',
+    'Not in the mirror, so use gh: diffs, CI runs and checks, file contents.',
+    `Reads sync first when the mirror is over 5 minutes old. \`${name} CMD --help\` shows one command.`,
+    'Config: $GH_DOCKET_CONFIG, else ~/.config/gh-docket/config.json (README.md lists the keys).',
+    'Exit codes: 0 current and complete · 2 answered, but stale or incomplete (it says what) · 1 error',
+  ].join('\n');
+}

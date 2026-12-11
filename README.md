@@ -40,7 +40,7 @@ GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a muta
 | `gh-docket sync` / `gh-docket backfill` | Keep the mirror current / walk older history. |
 | `gh-docket status` / `gh-docket stats` | Every source's freshness and errors / what commands cost. |
 
-A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` lists every flag, and `gh-docket CMD --help` shows one command. Every read says how old its data is, and every command exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error.
+A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` is a table of what you might want and the command for it, and `gh-docket CMD --help` shows one command with every flag. A `gh` command typed in its place (`issue view N`, `pr view N`, `api …/comments/ID`) gets one line naming the command that answers it, or saying the mirror doesn't hold it and to use `gh`. Every read says how old its data is, and every command exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error.
 
 ## Quick start
 
@@ -69,7 +69,7 @@ node dist/gh-docket.mjs sync      # the first passes read 60 days of history; re
 node dist/gh-docket.mjs owed
 ```
 
-For a stable command, `node install.mjs --bin ~/.local/bin --apps ~/.local/share/gh-docket --config ~/.config/gh-docket/config.json` runs the tests, builds, copies the bundle into a folder named for the commit, checks that the copy starts and reads the store, then writes `gh-docket` entry points (sh, PowerShell and cmd). Rebuilding the checkout afterwards doesn't change the installed command.
+For a stable command, `node install.mjs --bin ~/.local/bin --apps ~/.local/share/gh-docket --config ~/.config/gh-docket/config.json` runs the tests, builds, copies the bundle into a folder named for the commit, checks that the copy starts and reads the store, then writes `gh-docket` entry points (sh, PowerShell and cmd), and one more set for each `--alias NAME`. Each passes its own name in `GH_DOCKET_NAME`, so the help speaks the name you typed. Rebuilding the checkout afterwards doesn't change the installed command.
 
 ## Keep it fresh
 

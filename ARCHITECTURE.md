@@ -12,7 +12,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/config.ts` | Config loading and defaults. An unknown key is an error. |
 | `src/token.ts` | Reads the token from a file, an env var or a command. Never argv. |
 | `src/db.ts` | A thin wrapper over `node:sqlite`. |
-| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens and the card forms a command takes), `reads.ts` (what the card reads share), `help.ts` (every command's help, tested against dispatch). |
+| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens and the card forms a command takes), `reads.ts` (what the card reads share), `help.ts` (every command's help, tested against dispatch, and the root task table), `gh-shaped.ts` (the one-line answer to a `gh` command typed here). |
 | `src/mirror/store.ts` | Schema, migrations, the writer and reader connections. |
 | `src/mirror/sync.ts` | One collector pass: the order of everything below. |
 | `src/mirror/github.ts` | The GitHub client: quota floor, back-off, the reader check, the mutation guard. |

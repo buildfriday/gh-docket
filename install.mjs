@@ -21,6 +21,8 @@ const slash = p => p && path.resolve(p).replaceAll('\\', '/');
 const bin = slash(opt('bin')), apps = slash(opt('apps')), config = slash(opt('config'));
 const aliases = [...new Set([...args.flatMap((a, i) => (a === '--alias' ? [args[i + 1]] : [])), ...(local.aliases ?? [])])];
 const keep = Number(opt('keep') ?? 3);
+// A name goes into each entry point's script and is what the help prints, so keep it to a plain command name.
+for (const a of aliases) if (!/^[\w.-]{1,40}$/.test(a ?? '')) fail(`alias ${a} is not a plain command name`);
 if (!bin || !apps || !config) fail('needs --bin, --apps and --config, or install.local.json');
 if (!fs.existsSync(config)) fail(`config ${config} does not exist`);
 
@@ -42,21 +44,22 @@ for (const f of ['gh-docket.mjs', 'gh-docket.mjs.map']) fs.copyFileSync(path.joi
 const entry = `${dir}/gh-docket.mjs`;
 
 // The installed bundle must start and read the live config and store before any entry point moves to it.
-const help = node(entry, ['--help'], { GH_DOCKET_CONFIG: config });
+const help = node(entry, ['--help'], { GH_DOCKET_CONFIG: config, GH_DOCKET_NAME: 'gh-docket' });
 if (help.status !== 0 || !help.stdout.includes('gh-docket owed')) fail(`${entry} --help failed:\n${help.stdout}${help.stderr}`);
 const status = node(entry, ['status', '--json'], { GH_DOCKET_CONFIG: config });
 try { JSON.parse(status.stdout); } catch { fail(`${entry} status --json gave no JSON:\n${status.stdout}${status.stderr}`); }
 
 const note = `gh-docket ${sha}, installed by ${root.replaceAll('\\', '/')}/install.mjs. Install again from there; don't edit.`;
 // The installed config is the default; GH_DOCKET_CONFIG already set in the caller's environment still wins, as the docs say.
-const shims = {
-  '': `#!/bin/sh\n# ${note}\nGH_DOCKET_CONFIG="\${GH_DOCKET_CONFIG:-${config}}"\nexport GH_DOCKET_CONFIG\nexec node --disable-warning=ExperimentalWarning '${entry}' "$@"\n`,
-  '.ps1': `# ${note}\n$prior = $env:GH_DOCKET_CONFIG\nif (-not $prior) { $env:GH_DOCKET_CONFIG = '${config}' }\ntry { & node --disable-warning=ExperimentalWarning '${entry}' @args } finally { $env:GH_DOCKET_CONFIG = $prior }\nexit $LASTEXITCODE\n`,
-  '.cmd': `@echo off\r\nrem ${note}\r\nsetlocal\r\nif not defined GH_DOCKET_CONFIG set "GH_DOCKET_CONFIG=${config}"\r\nnode --disable-warning=ExperimentalWarning "${entry}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
-};
+// Every name runs the same bundle, so each entry point passes its own in GH_DOCKET_NAME for the help to print.
+const shims = name => ({
+  '': `#!/bin/sh\n# ${note}\nGH_DOCKET_CONFIG="\${GH_DOCKET_CONFIG:-${config}}"\nGH_DOCKET_NAME='${name}'\nexport GH_DOCKET_CONFIG GH_DOCKET_NAME\nexec node --disable-warning=ExperimentalWarning '${entry}' "$@"\n`,
+  '.ps1': `# ${note}\n$prior = $env:GH_DOCKET_CONFIG\n$priorName = $env:GH_DOCKET_NAME\nif (-not $prior) { $env:GH_DOCKET_CONFIG = '${config}' }\n$env:GH_DOCKET_NAME = '${name}'\ntry { & node --disable-warning=ExperimentalWarning '${entry}' @args } finally { $env:GH_DOCKET_CONFIG = $prior; $env:GH_DOCKET_NAME = $priorName }\nexit $LASTEXITCODE\n`,
+  '.cmd': `@echo off\r\nrem ${note}\r\nsetlocal\r\nif not defined GH_DOCKET_CONFIG set "GH_DOCKET_CONFIG=${config}"\r\nset "GH_DOCKET_NAME=${name}"\r\nnode --disable-warning=ExperimentalWarning "${entry}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
+});
 fs.mkdirSync(bin, { recursive: true });
 for (const name of ['gh-docket', ...aliases]) {
-  for (const [ext, text] of Object.entries(shims)) {
+  for (const [ext, text] of Object.entries(shims(name))) {
     const file = `${bin}/${name}${ext}`;
     fs.writeFileSync(`${file}.tmp`, text);
     fs.renameSync(`${file}.tmp`, file);

@@ -5,9 +5,8 @@ import type { Run } from './cli/common.js';
 import { status } from './cli/status.js';
 import { syncPass } from './mirror/sync.js';
 import type { SyncReport } from './mirror/sync.js';
-import { HELP, COMMANDS, helpFor } from './cli/help.js';
-
-export { HELP };
+import { COMMANDS, helpFor, rootHelp, invokedName } from './cli/help.js';
+import { ghShaped } from './cli/gh-shaped.js';
 
 export function printSync(run: Run, r: SyncReport): void {
   if (r.skipped) { run.write(`sync skipped: ${r.skipped}`); return; }
@@ -93,7 +92,7 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
       return sql(config, run, f.positional.join(' '));
     }
     default:
-      run.write(`Unknown command: ${cmd}\n\n${HELP}`);
+      run.write(`Unknown command: ${cmd}\n\n${rootHelp(invokedName())}`);
       return 1;
   }
 }
@@ -103,9 +102,12 @@ export async function main(args: string[], write = (text: string) => { process.s
   const asksHelp = args.includes('--help') || args.includes('-h') || args[0] === 'help';
   if (args.length === 0 || asksHelp) {
     const named = COMMANDS.find(c => c.name === (args[0] === 'help' ? args[1] : args[0]));
-    write(named ? helpFor(named) : HELP);
+    write(named ? helpFor(named, invokedName()) : rootHelp(invokedName()));
     return 0;
   }
+  // A gh command typed here gets the one line that says what answers it, and needs no config to say so.
+  const shaped = ghShaped(args, invokedName());
+  if (shaped) { write(shaped); return 1; }
   const started = performance.now();
   const run = makeRun(write);
   let config: Config | undefined;
