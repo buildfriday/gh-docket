@@ -171,7 +171,7 @@ describe('review request window', () => {
 });
 
 describe('requested review', () => {
-  it('is settled while one of us has asked for changes on the head, until a commit that is not a merge or a new request', () => {
+  it('is settled while one of us has asked for changes on the head, and owed again on a new request', () => {
     const m = store();
     pr(m, 120, 'rev-b', 'c1');
     commit(m, 120, 'c1', 1, 'rev-b', T(2));
@@ -192,20 +192,42 @@ describe('requested review', () => {
     // Asked again after the review: a new ask.
     m.run('UPDATE review_request SET requested_at=? WHERE number=120', T(4, 18));
     expect(owedIds(m)).toEqual(['review-requested:120:requested']);
-    m.run('UPDATE review_request SET requested_at=? WHERE number=120', T(3));
-    // The author pushes real work.
-    commit(m, 120, 'c2', 3, 'rev-b', T(6));
-    m.run("UPDATE pull SET head_sha='c2' WHERE number=120");
-    expect(owedIds(m)).toEqual(['review-requested:120:requested']);
-    // The reviewed commit gone from the stored history: it covers only the head itself.
-    m.run('DELETE FROM pr_commit WHERE number=120');
-    expect(owedIds(m)).toEqual(['review-requested:120:requested']);
-    m.run("UPDATE pull SET head_sha='c1' WHERE number=120");
-    expect(owedIds(m)).toEqual([]);
     m.close();
   });
 
-  it('stays owed when one of us asked for changes on the head but no stored request event dates the request', () => {
+  it('is backlog once the author pushes after our request for changes without asking again, and owed when they ask', () => {
+    const m = store();
+    pr(m, 124, 'rev-b', 'c3');
+    commit(m, 124, 'c1', 1, 'rev-b', T(2));
+    m.run("INSERT INTO review_request (repo, number, reviewer, requested_at) VALUES (?,124,'dev-a',?)", REPO, T(3));
+    review(m, 124, 1241, 'agent-a', 'CHANGES_REQUESTED', 'c1', T(4));
+    // Two commits and a merge of the base since the reviewed one; the merge isn't counted.
+    commit(m, 124, 'c2', 2, 'rev-b', T(5));
+    commit(m, 124, 'm1', 3, 'rev-b', T(5, 13), 2);
+    commit(m, 124, 'c3', 4, 'rev-b', T(6));
+    // The PR's card is ours too: it is one backlog row, the request's, not also the card's.
+    issue(m, 125, ['dev-a']);
+    m.run(`INSERT INTO link VALUES (?,124,?,125,'closing')`, REPO, REPO);
+    const rows = () => {
+      const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+      const row = (i: { kind: string; number: number; openedAt: string | null; why: string }) => [`${i.kind}:${i.number}`, i.openedAt, i.why];
+      return { owed: r.owed.map(row), backlog: r.backlog.map(row), settled: r.settled.map(i => `${i.kind}:${i.number}`) };
+    };
+    expect(rows()).toEqual({ owed: [], settled: [],
+      backlog: [['review-requested:124', T(4), `rev-b pushed 2 commits since agent-a requested changes ${T(4).slice(0, 10)}; no re-request`]] });
+    // The reviewed commit gone from the stored history, and the head isn't it: commits came, how many isn't known.
+    m.run('DELETE FROM pr_commit WHERE number=124');
+    expect(rows().backlog).toEqual([['review-requested:124', T(4), `rev-b pushed commits since agent-a requested changes ${T(4).slice(0, 10)}; no re-request`]]);
+    // Gone from the history but still the head: it covers the head.
+    m.run("UPDATE pull SET head_sha='c1' WHERE number=124");
+    expect(rows().settled).toEqual(['review-requested:124']);
+    // The author asks again: owed, dated from that request.
+    m.run('UPDATE review_request SET requested_at=? WHERE number=124', T(6, 18));
+    expect(rows().owed).toEqual([['review-requested:124', T(6, 18), 'dev-a requested by rev-b']]);
+    m.close();
+  });
+
+  it('stays owed when one of us asked for changes but no stored request event dates the request, pushed to since or not', () => {
     const m = store();
     pr(m, 123, 'rev-b', 'c1');
     commit(m, 123, 'c1', 1, 'rev-b', T(2));
@@ -215,6 +237,11 @@ describe('requested review', () => {
     const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
     expect(r.owed.map(i => [i.kind, i.number, i.openedAt])).toEqual([['review-requested', 123, T(1)]]);
     expect(r.settled).toEqual([]);
+    commit(m, 123, 'c2', 2, 'rev-b', T(5));
+    m.run("UPDATE pull SET head_sha='c2' WHERE number=123");
+    const pushed = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(pushed.owed.map(i => [i.kind, i.number, i.openedAt, i.why])).toEqual([['review-requested', 123, T(1), 'dev-a requested by rev-b']]);
+    expect(pushed.backlog).toEqual([]);
     m.close();
   });
 

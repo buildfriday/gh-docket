@@ -9,7 +9,7 @@
 
   When both stand, the newer is listed and claims the other. A trigger past `mentionDays` goes to the backlog. Every other open card assigned to you is in the backlog too, dated from the latest comment or assignment by someone else, so the backlog count is the size of your queue. A card another kind lists, or whose linked PR another kind lists, isn't listed here again, live or backlog: the kind `yields`.
 - **Review rounds to answer.** A review that asked for changes, or commented, on your PR, until you reply after it or push a new commit. A comment on the PR's card that addresses you counts too, answered as a mention is or by your next commit.
-- **Requested reviews**, dated from the latest request to you, until you or your agent request changes on the head. Then the author moves next and the request is settled, until a commit that isn't a merge or a new request. An approval or a comment from your side leaves it owed. GitHub's review decision isn't read.
+- **Requested reviews**, dated from the latest request to you, until you or your agent request changes. Then the author moves next, and only their new request hands the turn back: a push isn't one, since they may not have finished. While your review covers the head (later commits, if any, are merges) the request is settled. Once commits that aren't merges follow it, it is in the backlog, saying who pushed how many commits since your review, with no re-request. An approval or a comment from your side leaves it owed, and so does a request whose time the mirror doesn't know. GitHub's review decision isn't read.
 
 Your team's own conventions (a QA hand-off, a merge bot's failure comment, a board column that means "your turn") go in a pack.
 

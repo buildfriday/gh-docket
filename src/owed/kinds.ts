@@ -242,29 +242,31 @@ export const unansweredMention: Kind = {
 };
 
 /**
- * The review by one of us that stands on the head: the latest since the request that gives a verdict and covers the
- * head. A COMMENTED review gives no verdict, on GitHub as here. A reply in a review thread is one, so answering the
- * author after asking for changes doesn't hand the turn back. A review covers the head while no commit after the
- * reviewed one has a single parent, whoever pushed it: the author's push is what hands the turn back (pushedAfter
- * counts only ours), and a merge-only push leaves the reviewed code as it was. A reviewed commit gone from the stored
- * history covers only the head itself.
+ * Our verdict since the request: the latest review by one of us after it that gives one, and how many commits that
+ * aren't merges came after the commit it reviewed, whoever pushed them (`after`). A COMMENTED review gives no verdict,
+ * on GitHub as here. A reply in a review thread is one, so answering the author after asking for changes doesn't hand
+ * the turn back. A merge-only push leaves the reviewed code as it was, so it doesn't count. `after` is 0 while the
+ * review covers the head, and null when the reviewed commit is gone from the stored history (a rewrite, or 40+
+ * commits) and isn't the head: commits came, but how many isn't known.
  */
-function verdictAtHead(q: Query, pr: Thread, pull: Pull, since: string): Review | null {
+function verdictSince(q: Query, pr: Thread, pull: Pull, since: string): { review: Review; after: number | null } | null {
+  const review = q.reviews(pr.repo, pr.number).filter(r => q.isUs(r.author) && !!r.commit && !!r.submittedAt && r.submittedAt > since
+    && r.state !== 'COMMENTED' && r.state !== 'PENDING').at(-1);
+  if (!review) return null;
   const commits = q.commits(pr.repo, pr.number);
-  const covers = (sha: string) => {
-    const i = commits.findIndex(c => c.oid === sha);
-    return i === -1 ? sha === pull.headSha : !commits.slice(i + 1).some(c => c.parents <= 1);
-  };
-  return q.reviews(pr.repo, pr.number).filter(r => q.isUs(r.author) && !!r.commit && !!r.submittedAt && r.submittedAt > since
-    && r.state !== 'COMMENTED' && r.state !== 'PENDING' && covers(r.commit)).at(-1) ?? null;
+  const i = commits.findIndex(c => c.oid === review.commit);
+  const after = i === -1 ? (review.commit === pull.headSha ? 0 : null) : commits.slice(i + 1).filter(c => c.parents <= 1).length;
+  return { review, after };
 }
 
 /**
  * GitHub asked us for a review on someone else's open, non-draft PR. It dates from the latest request to us (the
  * PR's opening when the mirror doesn't know it). A re-request is a new ask; one past the review window is listed in the backlog.
- * Once one of us, person or agent, requests changes on the head after the request, the author moves next until a
- * commit that isn't a merge or a new request: the item is settled. An approval or a comment from our side leaves the
- * request owed, and so does a request whose time the mirror doesn't know.
+ * Once one of us, person or agent, requests changes after the request, the author moves next, and only their new
+ * request hands the turn back: a push isn't one, as they may not have finished. While that review covers the head the
+ * item is settled. Once commits that aren't merges follow it, the item is in the backlog, saying who pushed how much
+ * since the review, with no re-request. An approval or a comment from our side leaves the request owed, and so does a
+ * request whose time the mirror doesn't know.
  */
 export const reviewRequested: Kind = {
   id: 'review-requested', title: 'Review requested', next: 'review', needs: ['issues', 'detail'], priority: 0,
@@ -288,9 +290,16 @@ export const reviewRequested: Kind = {
       // later review is normally a re-request made after it. The stored request events (the last 20 per PR) are the
       // only way to tell the two orders apart: while any pending request to us has no time, no review of ours can be
       // shown to come after it, and settling would hide a review someone asked for twice.
-      const verdict = requestedAt.length === asked.length ? verdictAtHead(q, pr, pull, askedAt) : null;
-      items.push(verdict?.state === 'CHANGES_REQUESTED'
-        ? { ...item, section: 'settled', why: 'changes requested at head; the author moves next' } : window(item));
+      const verdict = requestedAt.length === asked.length ? verdictSince(q, pr, pull, askedAt) : null;
+      if (verdict?.review.state !== 'CHANGES_REQUESTED') { items.push(window(item)); continue; }
+      const { review: r, after } = verdict;
+      if (after === 0) { items.push({ ...item, section: 'settled', why: 'changes requested at head; the author moves next' }); continue; }
+      // The review comes after the latest request, so no request is newer than it. Dated from the review it names.
+      const pushed = after === null ? 'pushed commits' : `pushed ${after} commit${after > 1 ? 's' : ''}`;
+      items.push({
+        ...item, openedAt: r.submittedAt, section: 'backlog',
+        why: `${pr.author ?? 'the author'} ${pushed} since ${r.author} requested changes ${r.submittedAt!.slice(0, 10)}; no re-request`,
+      });
     }
     return items;
   },
