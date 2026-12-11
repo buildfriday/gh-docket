@@ -23,7 +23,7 @@ export interface Owed {
 
 type RepoRow = { name: string; readable: number; error: string | null };
 type SourceRow = {
-  caught_up_at: string | null; last_success: string | null; last_error: string | null; cursor: string | null; done: number;
+  caught_up_at: string | null; last_success: string | null; last_error: string | null; cursor: string | null; target: string | null; done: number;
 };
 
 /**
@@ -46,22 +46,29 @@ export function coverage(
     // Probe answers are judged per listed item (answerCoverage), not by when some probe last ran.
     if (need === 'probes') continue;
     if (need === 'board') keys.push(need);
+    else if (need === 'assignments') {
+      // The feed per repo, and the timeline reads that cover history from before it.
+      for (const r of repos) keys.push(`${need}:${r}`);
+      keys.push('assignment-history');
+    }
     else if (need === 'detail') {
       keys.push('threads');
       for (const r of repos) { if (withPrs.has(r)) keys.push(`scan:${r}`, `detail:${r}`); }
     } else for (const r of repos) keys.push(`${need}:${r}`);
   }
   const sources: SourceHealth[] = keys.map(key => {
-    const s = m.get<SourceRow>('SELECT caught_up_at, last_success, last_error, cursor, done FROM source WHERE key=?', key);
+    const s = m.get<SourceRow>('SELECT caught_up_at, last_success, last_error, cursor, target, done FROM source WHERE key=?', key);
     if (!s) return { key, ageMs: null, error: null, state: 'missing' };
     // Removals reach the board only through a full pull, due hourly: one more than 3 hours old leaves removed cards looking current.
     if (key === 'board' && !s.last_error && s.cursor && now - Date.parse(s.cursor) > 3 * 60 * 60_000) {
       return { key, ageMs: now - Date.parse(s.cursor), error: 'last full pull over 3h ago', state: 'stale' };
     }
-    // A one-time seed counts once it has finished, however long ago.
-    if (key.startsWith('open:') || key.startsWith('seed:')) {
+    // A one-time seed counts once it has finished, however long ago. So does the assignment history while no card is left.
+    if (key.startsWith('open:') || key.startsWith('seed:') || key === 'assignment-history') {
       if (s.done) return { key, ageMs: null, error: null, state: 'current' };
-      return { key, ageMs: null, error: s.last_error ?? 'not finished', state: s.last_error ? 'failed' : 'seeding' };
+      const n = Number(s.target);
+      const left = key === 'assignment-history' && n ? `${n} card${n === 1 ? '' : 's'} left` : 'not finished';
+      return { key, ageMs: null, error: s.last_error ?? left, state: s.last_error ? 'failed' : 'seeding' };
     }
     const ageMs = s.caught_up_at ? now - Date.parse(s.caught_up_at) : null;
     if (s.last_error) return { key, ageMs, error: s.last_error, state: 'failed' };

@@ -11,7 +11,9 @@ import { syncBoard } from './board.js';
 import { listOf, probePhase, recheckDecisive } from './probe-phase.js';
 import { pool } from './pool.js';
 import { repoKey, excludedRepos } from './ingest.js';
-import { loadPacks } from '../owed/load.js';
+import { walkAssignments, repairAssignments } from './assignments.js';
+import { loadPacks, usFor } from '../owed/load.js';
+import type { Loaded } from '../owed/load.js';
 
 export interface SyncOptions {
   /** Total time this pass may take, lock wait included. */
@@ -119,6 +121,14 @@ function recordRun(m: Mirror, key: string, rows: number, error: string | null): 
     ON CONFLICT(key) DO UPDATE SET last_attempt=excluded.last_attempt, last_success=excluded.last_success,
     caught_up_at=excluded.caught_up_at, rows=excluded.rows, calls=calls+1, last_error=excluded.last_error`,
     key, at, at, at, rows, error?.slice(0, 300) ?? null);
+}
+/**
+ * Whose cards the assignment repair reads: the configured person, the pack's roster and anyone this pass rechecks,
+ * each with their agents, lowercased. Empty when there is no one, and then the repair reads every open assigned card.
+ */
+export function rosterLogins(config: Pick<Config, 'owed'>, loaded: Pick<Loaded, 'team' | 'agents'>, also: string[] = []): string[] {
+  const people = [config.owed.who, ...(loaded.team ?? []), ...also].filter((p): p is string => !!p);
+  return [...new Set(people.flatMap(p => [...usFor(p, loaded.agents)]))].sort();
 }
 /** Threads and closed-PR detail one pass reads again: the first catch-up after an index outage spreads over passes. */
 const REREAD_CAP = 20;
@@ -229,6 +239,11 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
           }
           if (unreadable.has(repo)) return;
           m!.run('UPDATE repo SET readable=1, error=NULL WHERE name=?', repo);
+          // Assignments: who handed whom a card, from the repo's issue-events feed.
+          if (Date.now() < deadline) {
+            try { const r = await walkAssignments(m!, gh, repo, deadline); report.changed += r.stored; }
+            catch (e) { if (e instanceof QuotaError) throw e; recordError(m!, `assignments:${repo}`, e); log(`assignments:${repo}: ${(e as Error).message}`); }
+          }
           // The same list coverage expects done (seedKeys).
           const seedsHere = seeds.filter(s => !s.repo || repoKey(s.repo.includes('/') ? s.repo : `${config.org}/${s.repo}`) === repo);
           const once = [openFeed(m!, repo), ...seedsHere.map(s => seedFeed(m!, repo, s))];
@@ -344,6 +359,21 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
             }
           }
           recordRun(m!, 'reread', read, failed.length ? `${failed.slice(0, 5).join(', ')}${failed.length > 5 ? ` and ${failed.length - 5} more` : ''}` : null);
+        });
+
+        // Cards whose assignment the feed can't account for (history from before its first pass), read from their
+        // timelines before the probes, which ask about the assignments this finds.
+        if (Date.now() < deadline) await timed('assignment-history', async () => {
+          const readable = repos.filter(r => !unreadable.has(r));
+          const logins = rosterLogins(config, loaded, recheckFor);
+          try {
+            const r = await repairAssignments(m!, gh, readable, logins, deadline, { skip: graphqlFloor ? 'skipped: GraphQL below its floor' : null });
+            if (r.failed.length) log(`assignment-history: ${r.failed.slice(0, 3).join(', ')}`);
+          } catch (e) {
+            if (e instanceof QuotaError && e.floor === 'GraphQL') { graphqlFloor = e; recordError(m!, 'assignment-history', e); }
+            else if (e instanceof QuotaError) throw e;
+            else { recordError(m!, 'assignment-history', e); log(`assignment-history: ${(e as Error).message}`); }
+          }
         });
       }
 

@@ -38,10 +38,11 @@ export function statusData(m: Mirror, config: Config, now = Date.now()) {
     counts: m.get<Record<string, number>>(COUNTS),
     board,
     probes: feed('probes'),
+    assignmentHistory: feed('assignment-history'),
     repos: repos.map(r => ({
       name: r.name, readable: !!r.readable, archived: !!r.archived, error: r.error,
       issues: feed(`issues:${r.name}`), comments: feed(`comments:${r.name}`), review_comments: feed(`review_comments:${r.name}`),
-      scan: feed(`scan:${r.name}`), detail: feed(`detail:${r.name}`), open: feed(`open:${r.name}`),
+      scan: feed(`scan:${r.name}`), detail: feed(`detail:${r.name}`), open: feed(`open:${r.name}`), assignments: feed(`assignments:${r.name}`),
       backfill: ['issues', 'comments', 'review_comments'].map(k => ({ feed: k, ...feed(`${k}-backfill:${r.name}`) })),
       seeds: sources.filter(s => s.key.startsWith(`seed:${r.name}:`)).map(s => ({ key: s.key, done: !!s.done, error: s.last_error })),
     })),

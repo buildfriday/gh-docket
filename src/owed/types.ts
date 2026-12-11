@@ -33,6 +33,8 @@ export interface ProbeResult {
   firstStatus: number | null; firstData: any; firstAt: string | null; fetchedAt: string | null; error: string | null;
 }
 export interface Ref { repo: string; number: number }
+/** Someone assigned or unassigned someone on a thread. `actor` did it; null when GitHub names no one (a deleted account). */
+export interface Assignment { event: 'assigned' | 'unassigned'; actor: string | null; assignee: string; at: string }
 
 export interface Query {
   /** Epoch ms the answer is computed for. */
@@ -78,6 +80,12 @@ export interface Query {
    * as of seeing the move, so the move was made no later.
    */
   statusChanges(repo: string, number: number): Array<{ from: string | null; to: string; at: string }>;
+  /**
+   * Who assigned or unassigned whom on the thread, oldest first: every event the issue-events feed has seen since its
+   * first pass, and for open issues assigned to the people owed reports on, the last 20 from before it. An empty list
+   * means none of those saw an assignment, not that the thread was never assigned.
+   */
+  assignments(repo: string, number: number): Assignment[];
   /**
    * A stored probe answer. Every answer a kind reads is evidence: its age counts toward owed's coverage
    * whether it lists an item or keeps one off the list. Pass `history: true` when only the first answer is
@@ -129,7 +137,7 @@ export interface Kind {
   title: string;
   next: string;
   section?: Section;
-  /** Sources this kind's answer depends on: 'issues', 'comments', 'review_comments', 'detail', 'board', 'probes'. */
+  /** Sources this kind's answer depends on: 'issues', 'comments', 'review_comments', 'detail', 'board', 'assignments', 'probes'. */
   needs?: string[];
   priority?: number;
   /** GETs to run during sync, so run() stays a local read. */

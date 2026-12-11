@@ -1,6 +1,6 @@
 import type { Mirror } from '../mirror/store.js';
 import { readProbe } from '../mirror/probes.js';
-import type { Comment, Commit, Pull, Query, Ref, Review, ReviewThread, Thread } from './types.js';
+import type { Assignment, Comment, Commit, Pull, Query, Ref, Review, ReviewThread, Thread } from './types.js';
 
 const SEP = String.fromCharCode(31);
 const THREAD_COLS = `t.repo, t.number, t.is_pr, t.state, t.state_reason, t.title, t.body, t.author,
@@ -210,6 +210,10 @@ export function makeQuery(m: Mirror, options: QueryOptions): Query {
       });
       return byCard.get(`${repo}#${n}`) ?? NO_MOVES;
     },
+    // Events in the same second come in the order they were stored.
+    assignments: (repo, n) => once(`as:${repo}#${n}`, () => m.all<{ event: Assignment['event']; actor: string | null; assignee: string; at: string }>(
+      'SELECT event, actor, assignee, at FROM assignment_event WHERE repo=? AND number=? ORDER BY at, rowid', repo, n)
+      .map((r): Assignment => ({ event: r.event, actor: r.actor, assignee: r.assignee, at: r.at }))),
     status: (repo, n) => m.get<{ status: string | null }>(
       'SELECT status FROM project_item WHERE repo=? AND number=? AND archived=0 ORDER BY updated_at DESC', repo, n)?.status ?? null,
     probe(key, _options) {

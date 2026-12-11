@@ -3,7 +3,19 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import Database from '../db.js';
 
-export const SCHEMA = 4;
+export const SCHEMA = 5;
+
+/**
+ * Who assigned or unassigned whom on a thread, and when: the repo issue-events feed and the timeline repair both write
+ * here, so a row is keyed by what it says rather than by either API's id. `id` is the REST event id when the feed
+ * delivered it (null from the GraphQL timeline). `assignment_read` holds when a thread's timeline was last read, so
+ * the repair reads a card again only after it changes.
+ */
+const ASSIGNMENTS = `
+CREATE TABLE assignment_event (repo TEXT NOT NULL, number INTEGER NOT NULL, event TEXT NOT NULL, actor TEXT,
+  assignee TEXT NOT NULL DEFAULT '', at TEXT NOT NULL, id INTEGER, PRIMARY KEY (repo, number, at, event, assignee));
+CREATE TABLE assignment_read (repo TEXT NOT NULL, number INTEGER NOT NULL, read_at TEXT NOT NULL, PRIMARY KEY (repo, number));
+`;
 
 /**
  * Full-text search over titles and bodies. Contentless, so text is not stored twice: a hit's rowid names
@@ -35,6 +47,8 @@ CREATE TRIGGER fts_review_ad AFTER DELETE ON review BEGIN DELETE FROM fts WHERE 
 
 /** Schema steps, run once by the writer under the lock. Readers never migrate. */
 const MIGRATIONS: Record<number, string> = {
+  // Assignment events start empty: the feed fills them from its first pass and the timeline repair reads back history.
+  5: ASSIGNMENTS,
   // Each REST payload was kept whole beside its columns, about 350 MB that nothing read. A field wanted later
   // becomes a column, filled by a backfill.
   4: 'ALTER TABLE thread DROP COLUMN raw; ALTER TABLE comment DROP COLUMN raw; ALTER TABLE review_comment DROP COLUMN raw;',
@@ -98,7 +112,7 @@ CREATE INDEX project_item_thread ON project_item (repo, number);
 CREATE TABLE status_change (repo TEXT, number INTEGER, from_status TEXT, to_status TEXT, item_updated_at TEXT, observed_at TEXT);
 CREATE TABLE probe (key TEXT PRIMARY KEY, path TEXT NOT NULL, status INTEGER, data TEXT, etag TEXT,
   first_status INTEGER, first_data TEXT, first_at TEXT, fetched_at TEXT, error TEXT);
-` + FTS;
+` + ASSIGNMENTS + FTS;
 
 export class StoreError extends Error {}
 

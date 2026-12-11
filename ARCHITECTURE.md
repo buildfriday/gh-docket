@@ -19,6 +19,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/mirror/feeds.ts`, `ingest.ts` | REST list feeds and the upserts they feed. |
 | `src/mirror/detail.ts` | PR detail over GraphQL: the open-PR scan, thread resolution, detail batches. |
 | `src/mirror/board.ts` | One Projects v2 status field. |
+| `src/mirror/assignments.ts` | Who assigned whom: the issue-events feed and the timeline reads that cover history before it. |
 | `src/mirror/probes.ts`, `probe-phase.ts` | Probes: GETs that owed kinds declare. |
 | `src/mirror/reconcile.ts` | A complete read of one thread (`issue --refresh`), the only path that marks deleted comments. |
 | `src/mirror/lock.ts` | The cross-process writer lock. |
@@ -42,12 +43,14 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 1. **Setup.** Honor a stored `Retry-After`. Read both quotas from `/rate_limit`, confirm `/user` is the configured `reader`, and list the org's repos (hourly). A repo that leaves the listing stops counting.
 2. **Side by side:**
    - **Head feeds** (REST): issues, comments and review comments per repo, plus one-time seeds (every open thread, and any lists packs declare).
+   - **Assignments** (REST): each repo's issue-events feed, for its assigned and unassigned events (below).
    - **The board** (GraphQL): a two-day incremental pull every pass, plus an hourly full pull that removes items gone from the board.
    - **The open-PR scan and detail** (GraphQL).
    - **The decisive recheck** (REST): every probe answer that decides `owed.who`'s list.
 3. **Rereads.** Threads whose stored row other facts contradict, read one at a time (below).
-4. **Probes.** New questions first, then rechecks of older answers, within `maxProbes`.
-5. **Backfill**, only with `--backfill`: older history, then detail for closed PRs.
+4. **Assignment history** (GraphQL): the timelines of open cards assigned to the people owed reports on whose assignment no stored event explains.
+5. **Probes.** New questions first, then rechecks of older answers, within `maxProbes`.
+6. **Backfill**, only with `--backfill`: older history, then detail for closed PRs.
 
 ### Feeds
 
@@ -61,6 +64,12 @@ The issue list sorts and filters by an index that can lag the issue itself, by m
 - **A PR stored as open that a complete open-PR scan doesn't list.** It closed or merged. Its detail is read again too: leaving the scan, it left the only path that read its detail.
 
 Each is a GET of the one issue (a GraphQL batch for the detail), at most 20 a pass, newest evidence first. An issue that moved to another repo answers from its new home and is reported, not stored. `reread` in `status` holds the last pass's count and failures.
+
+### Assignments
+
+Who handed a card to whom isn't on the issue, only in its events. GitHub's repo issue-events list takes only `per_page` and `page`, and documents no order or retention; it is observed newest first. So each pass reads from page 1 back to the checkpoint, the newest event of any type that the last complete walk saw, and stores the assigned and unassigned events. The checkpoint moves only when a walk reaches the old one, in the transaction that stores its last page. A walk cut short resumes at the same page next pass: new events push older ones to later pages, so it can read one twice but skips none. A list that ends before the checkpoint has dropped events, and the source reports it. Page 1 is conditional, so a quiet repo is a free 304; each event embeds its issue, so the page also changes when one of those issues does.
+
+The feed starts at its first pass. For history before it, the pass reads the timelines of open cards assigned to the people owed reports on (`owed.who`, a pack's roster, anyone the pass rechecks, with their agents; every open assigned card when there is no one) where no stored event says who assigned them: up to 50 a GraphQL query and 100 a pass, the last 20 assignment events each. A card read is not read again until it changes. `assignment-history` in `status` is done while no card is left.
 
 ### PR detail
 

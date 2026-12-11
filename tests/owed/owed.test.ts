@@ -650,6 +650,30 @@ describe('board moves', () => {
   });
 });
 
+describe('assignments', () => {
+  it("reads a thread's assignments oldest first, shared across reads and frozen", () => {
+    const m = store();
+    const assign = (number: number, event: string, actor: string, assignee: string, at: string) =>
+      m.run('INSERT INTO assignment_event (repo, number, event, actor, assignee, at) VALUES (?,?,?,?,?,?)', REPO, number, event, actor, assignee, at);
+    // Stored out of order, as a newest-first feed and a timeline read leave them.
+    assign(160, 'assigned', 'rev-b', 'agent-a', T(5));
+    assign(160, 'unassigned', 'dev-a', 'dev-a', T(3));
+    assign(160, 'assigned', 'rev-b', 'dev-a', T(2));
+    assign(161, 'assigned', 'rev-c', 'dev-a', T(4));
+    const q = queryFor(m, loadConfig(), loaded, 'dev-a', NOW);
+    const list = q.assignments(REPO, 160);
+    expect(list).toEqual([
+      { event: 'assigned', actor: 'rev-b', assignee: 'dev-a', at: T(2) },
+      { event: 'unassigned', actor: 'dev-a', assignee: 'dev-a', at: T(3) },
+      { event: 'assigned', actor: 'rev-b', assignee: 'agent-a', at: T(5) },
+    ]);
+    expect(q.assignments(REPO, 160)).toBe(list);
+    expect(q.assignments(REPO, 162)).toEqual([]);
+    expect(() => list.sort((a, b) => b.at.localeCompare(a.at))).toThrow();
+    m.close();
+  });
+});
+
 describe('one snapshot', () => {
   it('judges coverage on the same commit the kinds read, not one a sync lands mid-answer', () => {
     const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-snap-')); dirs.push(d);

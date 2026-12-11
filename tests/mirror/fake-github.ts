@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /** A synthetic GitHub for collector tests: list endpoints sorted by updated, `since` filtering, ETags. */
 export interface FakeRow {
   id: number; number: number; updated_at: string; title?: string; body?: string; issue_url?: string; state?: 'open' | 'closed';
@@ -12,8 +14,13 @@ export interface FakeRow {
   closed_at?: string | null;
 }
 
+/** One issue event, as the repo issue-events list gives it. */
+export interface FakeEvent { id: number; event: string; number: number; actor?: string; assignee?: string; created_at: string }
+
 export interface FakeOptions {
   issues?: FakeRow[];
+  /** The repo's issue events. Listed newest first (by id), as observed; GitHub documents no order. */
+  events?: FakeEvent[];
   /** Whether `since` includes rows at exactly that second. GitHub's behaviour is not documented either way. */
   inclusive?: boolean;
   remaining?: number;
@@ -27,9 +34,11 @@ export interface FakeOptions {
 
 export function fakeGitHub(options: FakeOptions) {
   const rows = options.issues ?? [];
+  const events = options.events ?? [];
   const calls: string[] = [];
   let lists = 0;
-  const etagOf = (data: unknown) => `"${Buffer.from(JSON.stringify(data)).toString('base64').slice(-24)}"`;
+  // A digest of the whole body: the tail of its base64 is the same for any two pages ending in alike rows.
+  const etagOf = (data: unknown) => `"${createHash('sha1').update(JSON.stringify(data)).digest('hex')}"`;
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
     calls.push(url.pathname + url.search);
@@ -61,10 +70,22 @@ export function fakeGitHub(options: FakeOptions) {
       const row = rows.find(r => r.number === Number(one[1]));
       if (row) return Response.json(issue(row), { headers: { ...headers, etag: etagOf(issue(row)) } });
     }
+    if (/\/repos\/[^/]+\/[^/]+\/issues\/events$/.test(url.pathname)) {
+      const page = Number(url.searchParams.get('page') ?? 1);
+      const per = Number(url.searchParams.get('per_page') ?? 30);
+      const body = [...events].sort((a, b) => b.id - a.id).slice((page - 1) * per, page * per).map(e => ({
+        id: e.id, node_id: `IE_${e.id}`, event: e.event, created_at: e.created_at, actor: e.actor ? { login: e.actor } : null,
+        ...(e.assignee ? { assignee: { login: e.assignee }, assigner: e.actor ? { login: e.actor } : null } : {}),
+        issue: issue({ id: 100 + e.number, number: e.number, updated_at: e.created_at }),
+      }));
+      const etag = etagOf(body);
+      if ((init?.headers as Record<string, string> | undefined)?.['If-None-Match'] === etag) return new Response(null, { status: 304, headers });
+      return Response.json(body, { headers: { ...headers, etag } });
+    }
     if (/\/issues\/comments$|\/pulls\/comments$/.test(url.pathname)) return Response.json([], { headers });
     return new Response('{"message":"Not Found"}', { status: 404, headers });
   }) as typeof globalThis.fetch;
-  return { fetch, calls, rows };
+  return { fetch, calls, rows, events };
 }
 
 export function issue(r: FakeRow) {
