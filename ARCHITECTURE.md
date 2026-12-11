@@ -34,6 +34,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 - **Schema.** `store.ts` holds the DDL for a fresh store and a `MIGRATIONS` step per version. The writer runs pending steps under the lock. A reader that finds a different schema refuses with "run gh-docket sync to migrate" rather than misreading columns.
 - **Sequence numbers.** Every change takes the next value of one store-wide sequence, and changed rows carry it. A read prints a reader token binding the store's generation (a random id made with the store), the exact query and the sequence it saw. `--since TOKEN` returns rows with a higher sequence. A token from another store, or for another query, is refused instead of answering "no changes".
 - **Upserts are no-ops when nothing a reader can see changed**, so an unchanged row keeps its sequence and never shows up as a delta. A row older than the stored one never overwrites it.
+- **A row deleted outright leaves no sequence behind**, so the card it belonged to takes one instead (`touchThread`): a board item a full pull no longer sees, a board item that now points at another card, and a closing link a PR's detail no longer lists. A deleted comment is a tombstone row and carries its own.
 - **Search** is a contentless FTS5 index kept by triggers on threads, comments, review comments and reviews.
 - **`source`** has one row per feed, scan or phase: cursor, last success, when it last caught up, last error. `gh-docket status` prints it, and owed's coverage reads it.
 
@@ -101,7 +102,9 @@ All requests go through `GitHub` (`github.ts`):
 
 - **Freshness.** A read whose mirror is older than `freshnessMs` (5 minutes) runs one bounded pass first (`fresh.ts`). If many readers find it stale at once, each waits for the lock, looks again and does nothing if another just synced. If the pass can't run (lock, quota, error), the read answers from what it has and says how old that is. Run `gh-docket sync` on a schedule and reads never need to.
 - **Exit codes.** `0` current and complete; `2` answered, but stale or incomplete, and the output says what; `1` error.
-- `issue` and `card` read one thread and what links to it. Both take a card as `N`, `#N`, `REPO#N`, `OWNER/REPO#N` or a GitHub issue or pull request URL. `card` exits 2 when a part of the card it shows isn't current: the feeds, the board, the open-PR scan and detail, or a milestone its repo's seed hasn't reached. `--refresh` on either is the complete read of the one thread. `search` uses the FTS index. `sql` runs one read-only `SELECT`. `status` prints every source. `stats` summarizes the usage log.
+- `issue` and `card` read one thread and what links to it. Both take a card as `N`, `#N`, `REPO#N`, `OWNER/REPO#N` or a GitHub issue or pull request URL. `card` exits 2 when a part of the card it shows isn't current: the feeds, the board, the open-PR scan and detail, or a milestone its repo's seed hasn't reached. `--refresh` on either is the complete read of the one thread.
+- `cards` reads many cards at once, each table once for all of them (one JSON parameter of refs, `json_each`). Its token's query is `cards:` and the sorted refs, so a token from another list is refused. A card is in a `--since` delta when the highest sequence among its rows, or a linked thread's (thread, comments, reviews, review threads and comments, PR detail, board items), is past the token's. `--wait` opens the reader every 2 s and compares again until one moves or the time is up; it never syncs, and the scheduled sync stores the change it wakes on.
+- `search` uses the FTS index. `sql` runs one read-only `SELECT`. `status` prints every source. `stats` summarizes the usage log.
 
 ## owed
 

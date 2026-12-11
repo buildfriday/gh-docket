@@ -53,6 +53,12 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
         full: f.flags.has('full'), refresh: f.flags.has('refresh'),
       });
     }
+    case 'cards': {
+      const { cards } = await import('./cli/cards.js');
+      return cards(config, run, {
+        refs: f.positional, json: f.flags.has('json'), since: flag(f, 'since'), wait: flag(f, 'wait'), noSync: f.flags.has('no-sync'),
+      });
+    }
     case 'issue': {
       const { issue } = await import('./cli/issue.js');
       return issue(config, run, {

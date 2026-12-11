@@ -37,6 +37,24 @@ export const COMMANDS: CommandHelp[] = [
     example: 'gh-docket card widgets#42 --since <token>',
   },
   {
+    name: 'cards', usage: 'gh-docket cards TARGET... | - [--since TOKEN [--wait SEC]] [--json] [--no-sync]',
+    about: 'Many cards as one read, one line each: state, board column, assignees, milestone, issue type and labels, '
+      + 'then a line per linked PR (for a PR, itself): state, review decision, head and unresolved threads. '
+      + 'TARGET takes the forms card does; - reads them from stdin, separated by spaces, commas or lines.',
+    flags: [
+      ['--since TOKEN', 'only the cards where something moved since the read that printed TOKEN: the thread, a comment, '
+        + 'a review, a review thread or comment, a PR\'s detail or the board, on the card or a thread linked to it. '
+        + 'A token from another list of cards is refused'],
+      ['--wait SEC', 'with --since, read the store again every 2 s until a card moves or SEC pass, then print the delta '
+        + '(empty when nothing moved) and a new token. Makes no GitHub request: run the scheduled sync'],
+      ['--json', 'the same as one JSON document'],
+      ['--no-sync', 'don\'t sync first (--wait never does)'],
+    ],
+    exit: '0 current · 2 a card isn\'t in the mirror (named, the rest answered), the mirror is stale, or a part shown isn\'t '
+      + 'current, as for card · 1 a target can\'t be parsed, a bad token, or --wait without --since',
+    example: 'gh-docket cards 41 42 widgets#7 --since <token> --wait 600',
+  },
+  {
     name: 'issue', usage: 'gh-docket issue TARGET [--comments] [--since TOKEN] [--refresh [--force]]',
     about: 'One issue or PR from the mirror as JSON: the thread, its comments with --comments, how fresh they are, '
       + 'and a reader token for --since. TARGET takes the forms card does. Always JSON.',

@@ -67,7 +67,18 @@ export function upsertThread(m: Mirror, repo: string, raw: any, force = false): 
   return true;
 }
 
-const COMMENT_FIELDS = ['repo', 'number', 'author', 'author_type', 'body', 'created_at', 'updated_at', 'html_url'] as const;
+/**
+ * Give a stored thread a new sequence when something about its card went away without leaving a changed row behind (its
+ * board item removed, a PR no longer linked to it), so a reader holding a token for the card sees it moved. False when
+ * the mirror doesn't hold the thread.
+ */
+export function touchThread(m: Mirror, repo: string, number: number): boolean {
+  if (!m.get('SELECT 1 FROM thread WHERE repo=? AND number=?', repo, number)) return false;
+  m.run('UPDATE thread SET seq=? WHERE repo=? AND number=?', m.next(), repo, number);
+  return true;
+}
+
+const COMMENT_FIELDS =['repo', 'number', 'author', 'author_type', 'body', 'created_at', 'updated_at', 'html_url'] as const;
 
 export function upsertComment(m: Mirror, repo: string, raw: any): boolean {
   const values = [repo, tail(raw.issue_url), login(raw.user), userType(raw.user), raw.body ?? null,

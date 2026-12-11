@@ -235,7 +235,9 @@ describe('rows the issue list leaves behind the cursor', () => {
   });
 
   it('reads a thread again when a comment is newer than its row, and never stores an issue that moved elsewhere', async () => {
-    const { config, m } = caughtUp([{ number: 8, updated: iso(3 * H), assignees: ['dev-a'] }, { number: 10, updated: iso(3 * H) }]);
+    // Read once: a second boundary between storing the row and checking it would make two readings differ.
+    const stored = iso(3 * H);
+    const { config, m } = caughtUp([{ number: 8, updated: stored, assignees: ['dev-a'] }, { number: 10, updated: stored }]);
     for (const n of [8, 10]) {
       m.run(`INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,'acme/widgets',?,'dev-a','Over to you',?,?,'u',?)`,
         800 + n, n, iso(2 * H), iso(2 * H), m.next());
@@ -248,7 +250,7 @@ describe('rows the issue list leaves behind the cursor', () => {
     });
     await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch });
     expect(read(config, 'SELECT login FROM thread_assignee WHERE number=8')).toEqual([{ login: 'dev-b' }]);
-    expect(read(config, 'SELECT number, updated_at FROM thread WHERE number IN (10, 293)')).toEqual([{ number: 10, updated_at: iso(3 * H) }]);
+    expect(read(config, 'SELECT number, updated_at FROM thread WHERE number IN (10, 293)')).toEqual([{ number: 10, updated_at: stored }]);
   });
 
   it('catches an edit in the same second as the last read, which leaves updated_at where it was', async () => {

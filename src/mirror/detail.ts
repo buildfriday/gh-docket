@@ -1,7 +1,7 @@
 import type { Mirror } from './store.js';
 import { QuotaError } from './github.js';
 import type { GitHub } from './github.js';
-import { actorLogin, actorType } from './ingest.js';
+import { actorLogin, actorType, touchThread } from './ingest.js';
 import { stamp } from './feeds.js';
 
 export const BATCH = 20;
@@ -278,6 +278,9 @@ function storeDetail(m: Mirror, repo: string, pr: any, reviews: any[], threads: 
   }
 
   // A branch link is rebuilt below every time; closing links are pruned only from a complete list.
+  const linked = () => new Set(m.all<{ issue_repo: string; issue_number: number }>(
+    'SELECT issue_repo, issue_number FROM link WHERE pr_repo=? AND pr_number=?', repo, n).map(l => `${l.issue_repo}#${l.issue_number}`));
+  const before = linked();
   if (!pr.closingIssuesReferences.pageInfo?.hasNextPage) m.run("DELETE FROM link WHERE pr_repo=? AND pr_number=?", repo, n);
   else m.run("DELETE FROM link WHERE pr_repo=? AND pr_number=? AND via='branch'", repo, n);
   for (const issue of pr.closingIssuesReferences.nodes) {
@@ -285,4 +288,11 @@ function storeDetail(m: Mirror, repo: string, pr: any, reviews: any[], threads: 
   }
   const branch = branchPattern?.exec(pr.headRefName ?? '');
   if (branch?.[1]) m.run('INSERT OR IGNORE INTO link VALUES (?,?,?,?,?)', repo, n, repo, Number(branch[1]), 'branch');
+  // A card this PR no longer links to keeps none of its rows: the PR's own new sequence now belongs to other cards.
+  const after = linked();
+  for (const ref of before) {
+    if (after.has(ref)) continue;
+    const at = ref.lastIndexOf('#');
+    touchThread(m, ref.slice(0, at), Number(ref.slice(at + 1)));
+  }
 }

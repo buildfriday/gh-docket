@@ -2,6 +2,7 @@ import type { Mirror } from './store.js';
 import { QuotaError } from './github.js';
 import type { GitHub } from './github.js';
 import { stamp } from './feeds.js';
+import { touchThread } from './ingest.js';
 
 export const FULL_EVERY_MS = 60 * 60_000;
 /** Time a board page may take; a pass with less than this left stops paging and resumes next pass. */
@@ -60,6 +61,8 @@ function store(m: Mirror, items: any[], errored: any[], at: string): number {
         m.run('UPDATE project_item SET seen_at=?, updated_at=? WHERE item_id=?', at, item.updatedAt, item.id);
         continue;
       }
+      // The item now points at another card (an issue moved to another repo): the card it left lost its board row.
+      if (prev?.repo && prev.number && (prev.repo !== repo || prev.number !== number)) touchThread(m, prev.repo, prev.number);
       if (prev?.status !== status && repo && number) {
         m.run('INSERT INTO status_change VALUES (?,?,?,?,?,?)', repo, number, prev?.status ?? null, status, item.updatedAt, at);
       }
@@ -140,8 +143,11 @@ export async function syncBoard(m: Mirror, gh: GitHub, board: BoardConfig, deadl
     const at = stamp(Date.now());
     const errors = Number(m.meta('board_full_errors') ?? 0);
     m.tx(() => {
-      for (const row of m.all<{ item_id: string }>('SELECT item_id FROM project_item WHERE seen_at IS NULL OR seen_at < ?', startedAt)) {
+      for (const row of m.all<{ item_id: string; repo: string | null; number: number | null }>(
+        'SELECT item_id, repo, number FROM project_item WHERE seen_at IS NULL OR seen_at < ?', startedAt)) {
         m.run('DELETE FROM project_item WHERE item_id=?', row.item_id);
+        // A deleted row carries no sequence, so the card's thread takes one: a reader waiting on the card sees it leave.
+        if (row.repo && row.number) touchThread(m, row.repo, row.number);
         result.removed++;
       }
       m.run(`INSERT INTO source (key, cursor, last_success, caught_up_at, calls, last_error) VALUES ('board', ?, ?, ?, 1, ?)

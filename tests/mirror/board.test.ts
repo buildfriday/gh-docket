@@ -76,6 +76,24 @@ it('starts a full pull over when a page fails, instead of retrying a saved curso
   m.close();
 });
 
+it('gives a card a new sequence when its board item moves to another card, since the card keeps no board row', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-board-')); dirs.push(d);
+  const m = Mirror.writer(path.join(d, 'github.sqlite'));
+  for (const n of [1, 4]) {
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES ('acme/widgets',?,?,0,'open','Card','rev-b',?,?,'u',?)`,
+      n, n, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', m.next());
+  }
+  const board = { items: [item('A', 1, 'Alpha')], fieldError: new Set<string>() };
+  const { gh } = fakeBoard(board);
+  await syncBoard(m, gh, BOARD, Date.now() + 60_000);
+  const before = m.sequence();
+  board.items = [item('A', 4, 'Alpha')];
+  due(m);
+  await syncBoard(m, gh, BOARD, Date.now() + 60_000);
+  expect(m.all('SELECT number FROM thread WHERE seq > ?', before)).toEqual([{ number: 1 }]);
+  m.close();
+});
+
 it('keeps a board item pointed at its card when a draft becomes an issue with the same status', async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-board-')); dirs.push(d);
   const m = Mirror.writer(path.join(d, 'github.sqlite'));

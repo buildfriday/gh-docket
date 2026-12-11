@@ -77,6 +77,22 @@ it('never prunes from a partial answer: a field error, a capped list, or fewer r
   m.close();
 });
 
+it('gives a card a new sequence when a PR stops linking to it, since no row of the card itself changed', async () => {
+  const m = store();
+  for (const n of [11, 12]) {
+    m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,0,'open','Card','rev-b',?,?,'u',?)`,
+      REPO, n, n, '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', m.next());
+  }
+  m.run(`INSERT INTO link VALUES (?,2,?,11,'closing'), (?,2,?,12,'closing')`, REPO, REPO, REPO, REPO);
+  const before = m.sequence();
+  const gh = graphql({ data: { repository: { p2: prNode(2, {
+    closingIssuesReferences: { pageInfo: { hasNextPage: false }, nodes: [{ number: 12, repository: { nameWithOwner: REPO } }] },
+  }) } } });
+  await fetchDetail(m, gh, REPO, [2], { deadline: Date.now() + 10_000 });
+  expect(m.all('SELECT number FROM thread WHERE seq > ? ORDER BY number', before)).toEqual([{ number: 11 }]);
+  m.close();
+});
+
 /** Open PRs 1..count served 100 a page in either creation order; `beforePage` runs before each answer. */
 function openPrs(count: number, beforePage: (open: number[], calls: number) => void = () => {}) {
   let open = Array.from({ length: count }, (_, i) => i + 1);
