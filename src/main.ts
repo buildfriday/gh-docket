@@ -22,7 +22,7 @@ export function printSync(run: Run, r: SyncReport): void {
 
 async function dispatch(config: Config, args: string[], run: Run): Promise<number> {
   const [cmd, ...rest] = args;
-  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team', 'full']);
+  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team', 'full', 'prs', 'issues']);
   switch (cmd) {
     case 'status': return status(config, run, f.flags.has('json'));
     case 'sync': {
@@ -68,6 +68,14 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
       return issue(config, run, {
         target: f.positional[0], comments: f.flags.has('comments'), since: flag(f, 'since'),
         refresh: f.flags.has('refresh'), force: f.flags.has('force'),
+      });
+    }
+    case 'list': {
+      const { list } = await import('./cli/list.js');
+      return list(config, run, {
+        status: flag(f, 'status'), assignee: flag(f, 'assignee'), milestone: flag(f, 'milestone'), label: flag(f, 'label'),
+        state: flag(f, 'state'), repo: flag(f, 'repo'), prs: f.flags.has('prs'), issues: f.flags.has('issues'),
+        json: f.flags.has('json'), noSync: f.flags.has('no-sync'),
       });
     }
     case 'search': {

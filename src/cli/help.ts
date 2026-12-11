@@ -120,6 +120,30 @@ export const COMMANDS: CommandHelp[] = [
     example: 'gh-docket backfill --loop',
   },
   {
+    name: 'list', usage: 'gh-docket list [--status TEXT] [--assignee LOGIN|none] [--milestone M|none] [--label L] '
+      + '[--state open|closed|all] [--repo R] [--prs|--issues] [--json] [--no-sync]',
+    about: 'The cards matching every filter given, one line each as cards prints them, in repo and number order. '
+      + 'Open cards in every mirrored repo by default.',
+    flags: [
+      ['--status TEXT', 'on the board in a column whose name contains TEXT, any case ("in review" matches "🔍 In Review")'],
+      ['--assignee LOGIN|none', 'assigned to LOGIN, or to nobody'],
+      ['--milestone M|none', 'in the milestone titled M (any case) or numbered M, or in none'],
+      ['--label L', 'carrying the label L (any case)'],
+      ['--state S', 'open (the default), closed or all'],
+      ['--repo R', 'only this repo, REPO or OWNER/REPO'],
+      ['--prs', 'only pull requests'],
+      ['--issues', 'only issues'],
+      ['--json', 'the cards as cards --json gives them, with the columns --status matched'],
+      ['--no-sync', 'don\'t sync first'],
+    ],
+    exit: '0 the list is whole and current'
+      + ' · 2 a source it rests on isn\'t, named under INCOMPLETE: the issues feed, the open seed for open cards, the issues '
+      + 'backfill for closed ones, the milestone seed for --milestone (until it finishes for the repo), the board for --status, '
+      + 'or a card in a matching column that isn\'t in the mirror'
+      + ' · 1 a bad --state, --prs with --issues, or --status with no project in config',
+    example: 'gh-docket list --status "in review" --assignee none',
+  },
+  {
     name: 'search', usage: 'gh-docket search TEXT [--repo R] [--limit N] [--json]',
     about: 'Full-text search over titles, bodies, comments, review comments and reviews, best match first. '
       + '"Quoted phrases", AND/OR/NOT, parentheses and a trailing * keep their FTS5 meaning; other punctuation is text. '

@@ -117,7 +117,8 @@ export function cardsData(m: Mirror, refs: Ref[], after = -1): { cards: CardLine
   return { cards, missing };
 }
 
-function cardLines(config: Config, c: CardLine): string[] {
+/** A card's line, then one per PR it shows. */
+export function cardLines(config: Config, c: CardLine): string[] {
   const ref = (r: Ref) => shortRef(config, r);
   const state = `${c.state}${c.stateReason ? ` (${c.stateReason})` : ''}`;
   const column = c.status ?? (config.project ? 'no column' : null);
