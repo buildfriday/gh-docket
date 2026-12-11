@@ -1,10 +1,11 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Mirror } from '../../src/mirror/store.js';
-import { loadConfig, resolveConfig } from '../../src/config.js';
+import { loadConfig, resolveConfig, setConfig } from '../../src/config.js';
+import { main } from '../../src/main.js';
 import type { Config } from '../../src/config.js';
 import { makeRun } from '../../src/cli/common.js';
 import { post } from '../../src/cli/post.js';
@@ -97,6 +98,41 @@ const owedIds = async (config: Config) => {
   try { return computeOwed(m, config, await loadPacks(config), 'dev-a').owed.map(stableId); } finally { m.close(); }
 };
 const ours = (fake: ReturnType<typeof writeFake>) => fake.comments.filter(c => c.user === 'agent-a');
+
+it.each([['--as'], ['--dryrun']])('rejects invalid write options before using the default writer (%s)', async option => {
+  const { config, fake, bodyFile } = fixture();
+  setConfig(config);
+  vi.stubGlobal('fetch', fake.fetch);
+  try {
+    const lines: string[] = [];
+    const code = await main(['post', '5', '--body', bodyFile('Hello'), option], line => lines.push(line));
+    expect(fake.calls).toHaveLength(0);
+    expect(code).toBe(1);
+    expect(JSON.parse(lines.join('\n')).status).toBe('error');
+  } finally {
+    vi.unstubAllGlobals();
+    setConfig(undefined);
+  }
+});
+
+it('reports a successful response with no object id as uncertain', async () => {
+  const { config, fake, bodyFile } = fixture();
+  const noId: typeof fetch = async (url, init) => {
+    const response = await fake.fetch(url, init);
+    return init?.method === 'POST' ? Response.json({}, { status: 201 }) : response;
+  };
+  const r = await call(post, config, fake, { target: '5', body: bodyFile('Hello'), fetch: noId });
+  expect(r).toMatchObject({ code: 4, r: { status: 'uncertain', bodySha256: expect.any(String) } });
+  expect(fake.writes()).toBe(1);
+});
+
+it('reports the GitHub write separately when the local mirror cannot open its lock', async () => {
+  const { config, fake, bodyFile } = fixture();
+  fs.mkdirSync(lockFile(config.store));
+  const r = await call(post, config, fake, { target: '5', body: bodyFile('Hello') });
+  expect(r).toMatchObject({ code: 0, r: { status: 'verified', mirror: 'pending' } });
+  expect(fake.writes()).toBe(1);
+});
 
 it('posts once, reads it back with the reader and stores it; the same call again finds it and sends nothing', async () => {
   const { config, fake, bodyFile } = fixture();

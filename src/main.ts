@@ -8,6 +8,8 @@ import type { SyncReport } from './mirror/sync.js';
 import { COMMANDS, helpFor, rootHelp, invokedName } from './cli/help.js';
 import { ghShaped } from './cli/gh-shaped.js';
 
+const isWriteVerb = (cmd: string): cmd is 'ack' | 'reply' | 'post' => cmd === 'ack' || cmd === 'reply' || cmd === 'post';
+
 export function printSync(run: Run, r: SyncReport): void {
   if (r.skipped) { run.write(`sync skipped: ${r.skipped}`); return; }
   const outcome = `${r.ok ? 'ok' : 'stopped'}${r.stoppedBy ? ` (${r.stoppedBy})` : ''}`;
@@ -22,6 +24,16 @@ export function printSync(run: Run, r: SyncReport): void {
 async function dispatch(config: Config, args: string[], run: Run): Promise<number> {
   const [cmd, ...rest] = args;
   const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team', 'full', 'prs', 'issues', 'dry-run']);
+  if (isWriteVerb(cmd)) {
+    const options = COMMANDS.find(c => c.name === cmd)!.flags;
+    for (const [name, value] of f.flags) {
+      const option = options.find(([syntax]) => syntax.split(' ', 1)[0] === `--${name}`);
+      if (!option) throw new Error(`Unknown option for ${cmd}: --${name}`);
+      if (option[0].includes(' ') && (value === true || !value.trim())) throw new Error(`Expected ${option[0]}`);
+      if (!option[0].includes(' ') && value !== true) throw new Error(`${option[0]} takes no value`);
+    }
+    if (f.positional.length > 1) throw new Error(`${cmd} takes one target`);
+  }
   switch (cmd) {
     case 'status': return status(config, run, f.flags.has('json'));
     case 'sync': {
@@ -130,7 +142,11 @@ export async function main(args: string[], write = (text: string) => { process.s
     config = loadConfig();
     code = await dispatch(config, args, run);
   } catch (e) {
-    run.write(`gh-docket: ${e instanceof Error ? e.message : String(e)}`);
+    const message = e instanceof Error ? e.message : String(e);
+    if (isWriteVerb(args[0])) {
+      const { base } = await import('./write/cycle.js');
+      run.write(JSON.stringify(base(args[0], null, { message })));
+    } else run.write(`gh-docket: ${message}`);
     code = 1;
   } finally {
     if (config) logUsage(config, {

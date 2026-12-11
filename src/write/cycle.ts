@@ -99,7 +99,7 @@ async function readBack(s: WriteSession, path: string, matches: (data: any) => b
   try { await lock.acquire(s.lockWaitMs); }
   catch (e) {
     if (e instanceof LockTimeout) return byWriter('pending', 'the mirror is busy; the next sync stores it');
-    throw e;
+    return byWriter('pending', `could not lock the mirror: ${(e as Error).message}`);
   }
   try {
     const reader = new GitHub({ token: s.config.token, reader: s.config.reader, floor: 0, fetch: s.fetch });
@@ -116,8 +116,7 @@ async function readBack(s: WriteSession, path: string, matches: (data: any) => b
     try { m.tx(() => store(m, r!.data, r!.etag)); } finally { m.close(); }
     return { verified: true, mirror: 'updated' };
   } catch (e) {
-    if (e instanceof QuotaError) return byWriter('pending', `reader: ${e.message}`);
-    throw e;
+    return byWriter('pending', `could not update the mirror: ${(e as Error).message}`);
   } finally { lock.release(); }
 }
 

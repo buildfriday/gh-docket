@@ -97,7 +97,8 @@ export class GitHubWriter {
     } catch { throw new WriteUncertain('the request went out and no answer came back'); }
     const data = await GitHubWriter.parse(response);
     if (response.status >= 500) throw new WriteUncertain(`GitHub answered HTTP ${response.status}`);
-    if (response.ok && (data === undefined || data === null)) throw new WriteUncertain(`GitHub answered HTTP ${response.status} with no readable body`);
+    if (response.ok && (!Number.isSafeInteger(data?.id) || data.id <= 0))
+      throw new WriteUncertain(`GitHub answered HTTP ${response.status} without a valid object id`);
     const stop = GitHubWriter.backoff(response, data);
     if (stop) throw stop;
     if (response.status === 401) throw new GitHubError('GitHub rejected the writer credential (401)', 401);
