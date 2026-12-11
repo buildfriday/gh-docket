@@ -204,6 +204,19 @@ describe('requested review', () => {
     m.close();
   });
 
+  it('stays owed when one of us asked for changes on the head but no stored request event dates the request', () => {
+    const m = store();
+    pr(m, 123, 'rev-b', 'c1');
+    commit(m, 123, 'c1', 1, 'rev-b', T(2));
+    // Pending, but none of the stored request events names the reviewer: it may be a re-request after the review.
+    m.run("INSERT INTO review_request (repo, number, reviewer, requested_at) VALUES (?,123,'dev-a','')", REPO);
+    review(m, 123, 1231, 'agent-a', 'CHANGES_REQUESTED', 'c1', T(4));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => [i.kind, i.number, i.openedAt])).toEqual([['review-requested', 123, T(1)]]);
+    expect(r.settled).toEqual([]);
+    m.close();
+  });
+
   it('stays owed, unchanged, after an approval or a comment review by our agent', () => {
     const m = store();
     for (const [number, state] of [[121, 'APPROVED'], [122, 'COMMENTED']] as const) {

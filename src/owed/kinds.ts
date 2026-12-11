@@ -262,8 +262,9 @@ function verdictAtHead(q: Query, pr: Thread, pull: Pull, since: string): Review 
 /**
  * GitHub asked us for a review on someone else's open, non-draft PR. It dates from the latest request to us (the
  * PR's opening when the mirror doesn't know it). A re-request is a new ask; one past the review window is listed in the backlog.
- * Once one of us, person or agent, requests changes on the head, the author moves next until a commit that isn't a
- * merge or a new request: the item is settled. An approval or a comment from our side leaves the request owed.
+ * Once one of us, person or agent, requests changes on the head after the request, the author moves next until a
+ * commit that isn't a merge or a new request: the item is settled. An approval or a comment from our side leaves the
+ * request owed, and so does a request whose time the mirror doesn't know.
  */
 export const reviewRequested: Kind = {
   id: 'review-requested', title: 'Review requested', next: 'review', needs: ['issues', 'detail'], priority: 0,
@@ -283,7 +284,11 @@ export const reviewRequested: Kind = {
         family: `review-owed:${pr.repo}#${pr.number}`, related: q.cardsFor(pr.repo, pr.number),
         why: `${asked.join(', ')} requested by ${pr.author}`,
       };
-      const verdict = verdictAtHead(q, pr, pull, askedAt);
+      // GitHub drops a reviewer from the pending list when they submit a review, so a request still pending beside a
+      // later review is normally a re-request made after it. The stored request events (the last 20 per PR) are the
+      // only way to tell the two orders apart: while any pending request to us has no time, no review of ours can be
+      // shown to come after it, and settling would hide a review someone asked for twice.
+      const verdict = requestedAt.length === asked.length ? verdictAtHead(q, pr, pull, askedAt) : null;
       items.push(verdict?.state === 'CHANGES_REQUESTED'
         ? { ...item, section: 'settled', why: 'changes requested at head; the author moves next' } : window(item));
     }
