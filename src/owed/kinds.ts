@@ -1,4 +1,4 @@
-import type { Comment, Commit, ItemDraft, Kind, Probe, Pull, Query, Ref, Review, Thread } from './types.js';
+import type { Assignment, Comment, Commit, ItemDraft, Kind, Probe, Pull, Query, Ref, Review, Thread } from './types.js';
 import { REPLY_HEADER } from './query.js';
 
 const DAY = 86_400_000;
@@ -302,49 +302,159 @@ function replyTo(body: string): string | null {
   return /^@([A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)$/.exec(text)?.[1] ?? null;
 }
 
+/** Our reaction on the issue itself: the probe that answers whether we acknowledged a card handed to us. */
+const issueReactionKey = (t: Ref) => `reactions:issue:${t.repo}#${t.number}`;
+const issueReactionProbe = (t: Ref): Probe => ({
+  key: issueReactionKey(t), path: `repos/${t.repo}/issues/${t.number}/reactions?per_page=100`, fields: ['content', 'user', 'created_at'],
+});
+
 /**
- * An open card assigned to one of us whose latest comment by anyone but a bot is someone else's. It is listed
- * whatever it says, until we answer it, react to it (not 👀) or the card closes. Only the latest counts: where a
- * teammate answered a question meant for us by replying to the asker, the card is quiet. A comment addressed to other
- * people and none of us, by @ or by a reply header naming someone else, asks nothing of us. Past mentionDays it goes
- * to the backlog, where our reaction is read as last known: an old card's answer doesn't hold up owed's freshness.
+ * The assignment that put one of us on the card, when someone else made it: for each of our logins on the card, the
+ * latest event naming them, if it assigns them and its actor isn't one of us (a bot's counts: a workflow hands cards
+ * over too). The newest of those. Within one second an assignment wins, since they hold the card now. Null when the
+ * mirror has no event that explains why we hold it, or we gave it to ourselves.
  */
-function onOurCards(q: Query, reactions: boolean): Array<{ c: Comment; draft: ItemDraft }> {
-  const days = Number((q.settings as { mentionDays?: number }).mentionDays ?? 30);
-  const since = new Date(q.now - days * DAY).toISOString();
-  const out: Array<{ c: Comment; draft: ItemDraft }> = [];
-  for (const t of q.threads({ state: 'open', isPr: false })) {
-    if (!t.assignees.some(a => q.isUs(a))) continue;
-    const comments = q.comments(t.repo, t.number);
-    let c: Comment | undefined;
-    for (let i = comments.length - 1; i >= 0 && !c; i--) if (!q.isBot(comments[i].author)) c = comments[i];
-    if (!c || q.isUs(c.author) || isFyi(q, c.body)) continue;
-    const addressed = q.mentions(c.body);
-    if (addressed.length && !addressed.some(l => q.us.has(l))) continue;
-    const to = replyTo(c.body);
-    if (to && !q.isUs(to)) continue;
-    const old = c.createdAt < since;
-    if (weSettled(q, c, () => conversationOf(q, t.repo, t.number), reactions ? { history: old } : undefined)) continue;
-    const why = `${c.author}: ${firstLine(c.body)}`;
-    out.push({ c, draft: {
-      repo: t.repo, number: t.number, eventId: c.id, title: t.title, openedBy: c.author, openedAt: c.createdAt, url: c.url,
-      family: `comment:${c.id}`,
-      ...(old
-        ? { section: 'backlog' as const, probes: [], why: `from ${c.createdAt.slice(0, 10)}, past the ${days}-day mention window: ${why}` }
-        : { probes: [reactionKey(c)], why }),
-    } });
+function handedOver(q: Query, t: Thread): Assignment | null {
+  const events = q.assignments(t.repo, t.number);
+  let best: Assignment | null = null;
+  for (const login of t.assignees.filter(a => q.isUs(a))) {
+    let last: Assignment | null = null;
+    for (const e of events) {
+      if (e.assignee.toLowerCase() !== login.toLowerCase()) continue;
+      if (!last || e.at > last.at || (e.at === last.at && e.event === 'assigned')) last = e;
+    }
+    if (last?.event === 'assigned' && !q.isUs(last.actor) && (!best || last.at > best.at)) best = last;
   }
-  return out;
+  return best;
 }
 
 /**
- * Someone else spoke last on an open card assigned to us. Its family is the comment's, below a mention of the same
- * comment, so a pack kind claims it as it claims mentions, and a pack's settled item for the comment hides it.
+ * We acted on the card after `at`: a reply of ours on it or a linked PR (a routine note isn't one), a commit of ours
+ * on a linked PR, or an assignment change of our own on it. Our reaction on the issue is the probe's to say.
+ */
+function actedAfter(q: Query, t: Thread, at: string, conversation: () => Conversation): boolean {
+  const { said, repos } = conversation();
+  if (answered(q, repos, said, { at, body: '' })) return true;
+  if (q.assignments(t.repo, t.number).some(e => q.isUs(e.actor) && e.at > at)) return true;
+  return q.prsFor(t.repo, t.number).some(p => committedAfter(q, q.commits(p.repo, p.number), at));
+}
+
+/** One of us reacted to the issue itself, with anything but 👀, after `at`: a 👍 from before the card was handed over says nothing about it. */
+function reactedAfter(q: Query, t: Thread, at: string): boolean {
+  const p = q.probe(issueReactionKey(t));
+  return Array.isArray(p?.data) && p!.data.some((r: any) =>
+    q.isUs(r.user?.login) && r.content !== 'eyes' && typeof r.created_at === 'string' && r.created_at > at);
+}
+
+/** The latest comment, bots aside, if it is someone else's and could ask something of us. */
+function lastWord(q: Query, t: Thread): Comment | null {
+  const comments = q.comments(t.repo, t.number);
+  let c: Comment | undefined;
+  for (let i = comments.length - 1; i >= 0 && !c; i--) if (!q.isBot(comments[i].author)) c = comments[i];
+  if (!c || q.isUs(c.author) || isFyi(q, c.body)) return null;
+  const addressed = q.mentions(c.body);
+  if (addressed.length && !addressed.some(l => q.us.has(l))) return null;
+  const to = replyTo(c.body);
+  if (to && !q.isUs(to)) return null;
+  return c;
+}
+
+/**
+ * Every open card assigned to one of us. It is owed when the newest of two triggers is later than our last action on
+ * it, and each trigger is settled on its own terms:
+ * - Someone not one of us assigned it to one of us. Settled by our reply on the card or a linked PR, our commit on a
+ *   linked PR, our own assignment change on the card, or our reaction on the issue (not 👀) made after the assignment.
+ * - Its latest comment, bots aside, is someone else's: listed whatever it says, until we answer it, react to it (not
+ *   👀) or the card closes. Only the latest counts: where a teammate answered a question meant for us by replying to
+ *   the asker, the card is quiet. A comment addressed to other people and none of us, by @ or by a reply header naming
+ *   someone else, asks nothing of us. That skip is this trigger's only: a card handed to us and then followed by a
+ *   reply to someone else is still handed to us.
+ * A trigger past mentionDays goes to the backlog, where our reaction to a comment is read as last known and our
+ * reaction on the issue isn't read at all: an old card's answer doesn't hold up owed's freshness. Every card is also
+ * in the backlog, dated from the latest comment or assignment by someone else (the card's opening when there is
+ * none): a live item claims that row, so the backlog holds exactly the cards nothing lists, and its count is the size
+ * of our queue. `probes` collects the reaction answers the run would read.
+ */
+function onOurCards(q: Query, reactions: boolean): { items: ItemDraft[]; probes: Probe[] } {
+  const days = Number((q.settings as { mentionDays?: number }).mentionDays ?? 30);
+  const since = new Date(q.now - days * DAY).toISOString();
+  const items: ItemDraft[] = [], probes: Probe[] = [];
+  for (const t of q.threads({ state: 'open', isPr: false })) {
+    const mine = t.assignees.filter(a => q.isUs(a));
+    if (!mine.length) continue;
+    let held: Conversation | undefined;
+    const conversation = () => held ??= conversationOf(q, t.repo, t.number);
+    const prs = q.prsFor(t.repo, t.number);
+    const card = { repo: t.repo, number: t.number, title: t.title, related: prs };
+
+    const c = lastWord(q, t);
+    const word = c && !weSettled(q, c, conversation, reactions ? { history: c.createdAt < since } : undefined) ? c : null;
+    if (word && !reactions) probes.push(reactionProbe(word));
+    const handed = handedOver(q, t);
+    let hand = handed && !actedAfter(q, t, handed.at, conversation) ? handed : null;
+    if (hand && hand.at >= since) {
+      if (!reactions) probes.push(issueReactionProbe(t));
+      else if (reactedAfter(q, t, hand.at)) hand = null;
+    }
+
+    const wordWhy = word ? `${word.author}: ${firstLine(word.body)}` : '';
+    const handWhy = hand ? `${hand.actor ?? 'someone'} assigned it to ${hand.assignee}` : '';
+    const queue = `assigned:${t.repo}#${t.number}`;
+    const live: ItemDraft[] = [];
+    const wordItem: ItemDraft | null = word && word.createdAt >= since ? {
+      ...card, eventId: word.id, openedBy: word.author, openedAt: word.createdAt, url: word.url,
+      family: `comment:${word.id}`, probes: [reactionKey(word)], claims: [queue], why: wordWhy,
+    } : null;
+    const handItem: ItemDraft | null = hand && hand.at >= since ? {
+      ...card, eventId: hand.at, openedBy: hand.actor, openedAt: hand.at, url: t.url, next: 'pick it up',
+      family: `assignment:${t.repo}#${t.number}`, probes: [issueReactionKey(t)], claims: [queue], why: handWhy,
+    } : null;
+    // One item per card: the newer trigger claims the other. If a pack takes the newer one's comment (settling it),
+    // that claim goes with it and the older trigger stands on its own.
+    if (wordItem && handItem) {
+      const [newer, older] = wordItem.openedAt! >= handItem.openedAt! ? [wordItem, handItem] : [handItem, wordItem];
+      newer.claims!.push(older.family!);
+    }
+    if (wordItem) live.push(wordItem);
+    if (handItem) live.push(handItem);
+
+    // The backlog row, dated from the latest change by someone else.
+    type Change = { at: string; id: string | number; by: string | null; what: string };
+    const changes: Change[] = [];
+    for (const x of q.comments(t.repo, t.number)) {
+      if (!q.isUs(x.author) && !q.isBot(x.author)) changes.push({ at: x.createdAt, id: x.id, by: x.author, what: `${x.author} commented` });
+    }
+    for (const e of q.assignments(t.repo, t.number)) {
+      if (e.event === 'assigned' && !q.isUs(e.actor) && q.isUs(e.assignee)) changes.push({ at: e.at, id: e.at, by: e.actor, what: `${e.actor ?? 'someone'} assigned ${e.assignee}` });
+    }
+    const latest = changes.reduce<Change | null>((a, b) => !a || b.at > a.at ? b : a, null);
+    const dated = latest ?? { at: t.createdAt, id: 'opened', by: t.author, what: 'nobody else since it opened' };
+    // A trigger past the window still names what is unanswered.
+    const stale = [word && word.createdAt < since ? { at: word.createdAt, id: word.id as string | number, url: word.url, why: wordWhy } : null,
+      hand && hand.at < since ? { at: hand.at, id: hand.at as string | number, url: t.url, why: handWhy } : null]
+      .filter((x): x is NonNullable<typeof x> => !!x).sort((a, b) => b.at.localeCompare(a.at))[0];
+    items.push(...live, {
+      ...card, eventId: stale?.id ?? dated.id, openedBy: dated.by, openedAt: dated.at, url: stale?.url ?? t.url,
+      family: queue, section: 'backlog', probes: [],
+      why: stale ? `from ${stale.at.slice(0, 10)}, past the ${days}-day mention window: ${stale.why}`
+        : `assigned to ${mine.join(', ')}; ${dated.what} ${dated.at.slice(0, 10)}`,
+    });
+  }
+  return { items, probes };
+}
+
+/**
+ * A card that came to us where we haven't acted since: handed to us by someone else, or someone else spoke last on it.
+ * Every other open card assigned to us is in the backlog. The comment trigger's family is the comment's, below a
+ * mention of the same comment, so a pack kind claims it as it claims mentions, and a pack's settled item for the
+ * comment hides it. The kind yields: a card another kind lists, or whose linked PR another kind lists, isn't listed
+ * again here.
  */
 export const assigned: Kind = {
-  id: 'assigned', title: 'On your card', next: 'answer', needs: ['issues', 'comments', 'probes'], priority: -1,
-  probes(q): Probe[] { return onOurCards(q, false).map(({ c }) => reactionProbe(c)); },
-  run(q) { return onOurCards(q, true).map(m => m.draft); },
+  id: 'assigned', title: 'On your card', next: 'answer', needs: ['issues', 'comments', 'detail', 'assignments', 'probes'], priority: -1,
+  yields: true,
+  probes(q): Probe[] { return onOurCards(q, false).probes; },
+  run(q) { return onOurCards(q, true).items; },
 };
 
 export const genericKinds: Kind[] = [reviewRound, unansweredMention, reviewRequested, assigned];

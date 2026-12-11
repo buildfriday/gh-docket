@@ -21,9 +21,9 @@ function store(file?: string) {
   if (!file) { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-')); dirs.push(d); file = path.join(d, 'github.sqlite'); }
   const m = Mirror.writer(file);
   m.run('INSERT INTO repo (name, readable, seen_at) VALUES (?,1,?)', REPO, T(1));
-  const sources = ['issues', 'comments', 'review_comments'].map(f => `${f}:${REPO}`).concat(['threads', `scan:${REPO}`, `detail:${REPO}`, 'probes']);
+  const sources = ['issues', 'comments', 'review_comments', 'assignments'].map(f => `${f}:${REPO}`).concat(['threads', `scan:${REPO}`, `detail:${REPO}`, 'probes']);
   for (const key of sources) m.run('INSERT INTO source (key, caught_up_at, last_success) VALUES (?,?,?)', key, new Date(NOW - 60_000).toISOString(), T(10));
-  m.run('INSERT INTO source (key, done) VALUES (?,1)', `open:${REPO}`);
+  m.run('INSERT INTO source (key, done) VALUES (?,1), (?,1)', `open:${REPO}`, 'assignment-history');
   return m;
 }
 function pr(m: Mirror, number: number, author: string, head: string) {
@@ -163,8 +163,9 @@ describe('review request window', () => {
     }
     const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
     expect(r.owed.map(i => `${i.kind}:${i.number}`)).toEqual(['review-requested:17']);
-    expect(r.backlog.map(i => [i.number, i.openedAt])).toEqual([[18, daysAgo(300)], [16, daysAgo(200)]]);
-    expect(r.backlog[1].why).toBe(`from ${daysAgo(200).slice(0, 10)}, past the 90-day review window: dev-a requested by rev-b`);
+    // Newest first.
+    expect(r.backlog.map(i => [i.number, i.openedAt])).toEqual([[16, daysAgo(200)], [18, daysAgo(300)]]);
+    expect(r.backlog[0].why).toBe(`from ${daysAgo(200).slice(0, 10)}, past the 90-day review window: dev-a requested by rev-b`);
     m.close();
   });
 });
@@ -507,9 +508,146 @@ describe('on your card', () => {
     const passed = { id: 'passed-report', title: 'Passed report', next: 'nothing', section: 'settled' as const, priority: 10, needs: [], run: () => [
       { repo: REPO, number: 145, eventId: 1451, title: 'Card', openedBy: 'rev-b', openedAt: T(4), url: 'u', why: 'every check passed', family: 'comment:1451' }] };
     const s = computeOwed(m, loadConfig(), { ...loaded, kinds: [...genericKinds, passed] }, 'dev-a', NOW);
-    expect(ids([...s.owed, ...s.unknown, ...s.backlog])).toEqual(['assigned:144:1441']);
+    // Settled, the comment isn't listed; the card is still ours, so it is in the backlog, newest change first.
+    expect(ids([...s.owed, ...s.unknown])).toEqual([]);
+    expect(s.backlog.map(i => [`${i.kind}:${i.number}:${i.eventId}`, i.why])).toEqual([
+      ['assigned:145:1451', `assigned to dev-a; rev-b commented ${T(4).slice(0, 10)}`],
+      ['assigned:144:1441', `from ${daysAgo(31).slice(0, 10)}, past the 30-day mention window: rev-b: Which build has it?`],
+    ]);
     expect(ids(s.settled)).toEqual(['passed-report:145:1451']);
     m.close();
+  });
+});
+
+describe('a card handed to us', () => {
+  const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString().replace('.000Z', 'Z');
+  const assign = (m: Mirror, number: number, event: 'assigned' | 'unassigned', actor: string, assignee: string, at: string) =>
+    m.run('INSERT INTO assignment_event (repo, number, event, actor, assignee, at) VALUES (?,?,?,?,?,?)', REPO, number, event, actor, assignee, at);
+  /** The stored answer of the reaction probe on the issue itself. */
+  const reactToIssue = (m: Mirror, number: number, reactions: Array<[string, string, string]>) =>
+    m.run(`INSERT INTO probe (key, path, status, data, fetched_at) VALUES (?,?,200,?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data`,
+      `reactions:issue:${REPO}#${number}`, `repos/${REPO}/issues/${number}/reactions?per_page=100`,
+      JSON.stringify(reactions.map(([content, login, at]) => ({ content, user: { login }, created_at: at }))), new Date(NOW - 60_000).toISOString());
+  const rows = (items: Array<{ kind: string; number: number; eventId: string | number; openedAt: string | null; why: string }>) =>
+    items.map(i => [`${i.kind}:${i.number}:${i.eventId}`, i.openedAt, i.why]);
+
+  it('is listed from the assignment, with no comment on it, naming who assigned it; a bot handing it over counts', () => {
+    const m = store();
+    issue(m, 170, ['agent-a']);
+    assign(m, 170, 'assigned', 'rev-b', 'agent-a', T(5));
+    issue(m, 171, ['dev-a']);
+    assign(m, 171, 'assigned', 'flow[bot]', 'dev-a', T(6));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(rows(r.owed)).toEqual([
+      [`assigned:170:${T(5)}`, T(5), 'rev-b assigned it to agent-a'],
+      [`assigned:171:${T(6)}`, T(6), 'flow[bot] assigned it to dev-a'],
+    ]);
+    // Our reaction on the issue is the one answer it rests on, so sync asks GitHub for it.
+    expect(genericKinds.find(k => k.id === 'assigned')!.probes!(queryFor(m, loadConfig(), loaded, 'dev-a', NOW)).map(p => p.key))
+      .toEqual([`reactions:issue:${REPO}#170`, `reactions:issue:${REPO}#171`]);
+    expect(r.owed.map(i => i.probes)).toEqual([[`reactions:issue:${REPO}#170`], [`reactions:issue:${REPO}#171`]]);
+    m.close();
+  });
+
+  it('is backlog once we act after it, or when we gave it to ourselves, newest change by someone else first', () => {
+    const m = store();
+    issue(m, 172, ['agent-a']);                                                      // we took it ourselves
+    assign(m, 172, 'assigned', 'agent-a', 'agent-a', T(5));
+    issue(m, 173, ['dev-a']);                                                        // we commented after
+    assign(m, 173, 'assigned', 'rev-b', 'dev-a', T(2, 10));
+    comment(m, 173, 1731, 'dev-a', 'On it.', T(2, 11));
+    issue(m, 174, ['dev-a']);                                                        // we reacted on the issue after
+    assign(m, 174, 'assigned', 'rev-b', 'dev-a', T(5));
+    reactToIssue(m, 174, [['+1', 'dev-a', T(6)]]);
+    issue(m, 175, ['dev-a']);                                                        // our 👍 came before it; our 👀 says nothing
+    assign(m, 175, 'assigned', 'rev-b', 'dev-a', T(5));
+    reactToIssue(m, 175, [['+1', 'dev-a', T(4)], ['eyes', 'agent-a', T(6)]]);
+    issue(m, 176, ['dev-a']);                                                        // we committed on its PR after
+    assign(m, 176, 'assigned', 'rev-b', 'dev-a', T(3));
+    pr(m, 192, 'dev-a', 'c1');
+    m.run(`INSERT INTO link VALUES (?,192,?,176,'closing')`, REPO, REPO);
+    commit(m, 192, 'c1', 1, 'agent-a', T(3, 14));
+    issue(m, 177, ['dev-a', 'agent-a']);                                             // we changed its assignment after
+    assign(m, 177, 'assigned', 'rev-b', 'dev-a', T(4));
+    assign(m, 177, 'assigned', 'agent-a', 'agent-a', T(4, 13));
+    issue(m, 178, ['dev-a']);                                                        // handed over past the window
+    assign(m, 178, 'assigned', 'rev-b', 'dev-a', daysAgo(40));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(rows(r.owed)).toEqual([[`assigned:175:${T(5)}`, T(5), 'rev-b assigned it to dev-a']]);
+    expect(rows(r.backlog)).toEqual([
+      [`assigned:174:${T(5)}`, T(5), `assigned to dev-a; rev-b assigned dev-a ${T(5).slice(0, 10)}`],
+      [`assigned:177:${T(4)}`, T(4), `assigned to agent-a, dev-a; rev-b assigned dev-a ${T(4).slice(0, 10)}`],
+      [`assigned:176:${T(3)}`, T(3), `assigned to dev-a; rev-b assigned dev-a ${T(3).slice(0, 10)}`],
+      [`assigned:173:${T(2, 10)}`, T(2, 10), `assigned to dev-a; rev-b assigned dev-a ${T(2).slice(0, 10)}`],
+      [`assigned:172:opened`, T(1), `assigned to agent-a; nobody else since it opened ${T(1).slice(0, 10)}`],
+      [`assigned:178:${daysAgo(40)}`, daysAgo(40), `from ${daysAgo(40).slice(0, 10)}, past the 30-day mention window: rev-b assigned it to dev-a`],
+    ]);
+    // Past the window it is backlog whatever we did, so our reaction on the issue isn't asked for.
+    expect(genericKinds.find(k => k.id === 'assigned')!.probes!(queryFor(m, loadConfig(), loaded, 'dev-a', NOW)).map(p => p.key))
+      .toEqual([`reactions:issue:${REPO}#174`, `reactions:issue:${REPO}#175`]);
+    // Someone touching a card moves it up, even with a comment that asks nothing of us.
+    comment(m, 172, 1721, 'rev-c', '@rev-d is this still needed?', T(7));
+    expect(computeOwed(m, loadConfig(), loaded, 'dev-a', NOW).backlog.map(i => i.number)).toEqual([172, 174, 177, 176, 173, 178]);
+    m.close();
+  });
+
+  it('is settled on its own terms: a reply to someone else or our reaction to a later comment leaves the handing owed', () => {
+    const m = store();
+    issue(m, 186, ['dev-a']);                                                        // then a reply to someone else
+    assign(m, 186, 'assigned', 'rev-b', 'dev-a', T(5));
+    comment(m, 186, 1861, 'rev-b', '@rev-c can you check build 12?', T(6));
+    issue(m, 187, ['dev-a']);                                                        // then a comment we reacted to
+    assign(m, 187, 'assigned', 'rev-b', 'dev-a', T(5));
+    comment(m, 187, 1871, 'rev-c', 'Which build has it?', T(6));
+    react(m, 1871, '+1', 'dev-a');
+    issue(m, 188, ['dev-a']);                                                        // both stand: the newer is listed
+    assign(m, 188, 'assigned', 'rev-b', 'dev-a', T(5));
+    comment(m, 188, 1881, 'rev-c', 'Which build has it?', T(6));
+    issue(m, 189, ['dev-a']);
+    comment(m, 189, 1891, 'rev-c', 'Which build has it?', T(4));
+    assign(m, 189, 'assigned', 'rev-b', 'dev-a', T(5));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(rows(r.owed)).toEqual([
+      [`assigned:186:${T(5)}`, T(5), 'rev-b assigned it to dev-a'],
+      [`assigned:187:${T(5)}`, T(5), 'rev-b assigned it to dev-a'],
+      [`assigned:189:${T(5)}`, T(5), 'rev-b assigned it to dev-a'],
+      ['assigned:188:1881', T(6), 'rev-c: Which build has it?'],
+    ]);
+    expect(r.backlog).toEqual([]);
+    m.close();
+  });
+
+  it('is not listed again, live or backlog, when another kind lists the card or its linked PR; a backlog item never hides a live one', () => {
+    const m = store();
+    for (const n of [180, 181, 184, 185]) { issue(m, n, ['dev-a']); assign(m, n, 'assigned', 'rev-b', 'dev-a', T(5)); }
+    issue(m, 183, ['dev-a']);
+    pr(m, 182, 'rev-b', 'c1');
+    m.run(`INSERT INTO link VALUES (?,182,?,181,'closing')`, REPO, REPO);
+    comment(m, 185, 1851, 'rev-b', '@dev-a which build has it?', T(6));
+    const listed = (number: number, section: 'owed' | 'backlog') =>
+      ({ repo: REPO, number, eventId: `x${number}`, title: 'Card', openedBy: 'rev-b', openedAt: T(3), url: 'u', why: 'pack', section, family: `pack:${number}` });
+    const pack = { id: 'pack', title: 'Pack', next: 'look', priority: 10, needs: [], run: () => [
+      listed(180, 'owed'), listed(182, 'owed'), listed(183, 'backlog'), listed(184, 'backlog')] };
+    const r = computeOwed(m, loadConfig(), { ...loaded, kinds: [...genericKinds, pack] }, 'dev-a', NOW);
+    const ids = (items: Array<{ kind: string; number: number }>) => items.map(i => `${i.kind}:${i.number}`).sort();
+    expect(ids(r.owed)).toEqual(['assigned:184', 'pack:180', 'pack:182', 'unanswered-mention:185']);
+    expect(ids(r.backlog)).toEqual(['pack:183', 'pack:184']);
+    m.close();
+  });
+
+  it('owed prints the newest 8 backlog rows, newest first', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-backlog-')); dirs.push(d);
+    const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), owed: { ...loadConfig().owed, who: 'dev-a', packs: [] } });
+    const m = store(config.store);
+    m.run('UPDATE source SET caught_up_at=?', new Date().toISOString());
+    // Ten cards of ours, each last touched by someone else on a different day, by a comment that asks nothing of us.
+    for (let day = 1; day <= 10; day++) { issue(m, 200 + day, ['dev-a']); comment(m, 200 + day, 2000 + day, 'rev-c', '@rev-d over to you', T(day)); }
+    m.close();
+    const out: string[] = [];
+    await owed(config, makeRun(t => out.push(t)), { json: false, noSync: true, all: false });
+    const at = out.findIndex(l => l.startsWith('backlog, not owed'));
+    expect(out[at]).toBe('backlog, not owed (10; newest 8, --all for the rest)');
+    expect(out.slice(at + 1).filter(l => /^\s+widgets#/.test(l)).map(l => Number(/widgets#(\d+)/.exec(l)![1]))).toEqual([210, 209, 208, 207, 206, 205, 204, 203]);
   });
 });
 
@@ -707,7 +845,7 @@ describe('coverage', () => {
     m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES ('acme/gadgets',1,9001,0,'open','Card','rev-b',?,?,'u',?)`, T(1), T(2), m.next());
     expect(cov().problems).toEqual(['failed: repo:acme/gadgets (issues:acme/gadgets: HTTP 403)']);
     m.run("UPDATE repo SET readable=1, error=NULL WHERE name='acme/gadgets'");
-    for (const key of ['issues', 'comments', 'review_comments'].map(f => `${f}:acme/gadgets`)) m.run('INSERT INTO source (key, caught_up_at) VALUES (?,?)', key, new Date(NOW - 60_000).toISOString());
+    for (const key of ['issues', 'comments', 'review_comments', 'assignments'].map(f => `${f}:acme/gadgets`)) m.run('INSERT INTO source (key, caught_up_at) VALUES (?,?)', key, new Date(NOW - 60_000).toISOString());
     m.run('INSERT INTO source (key, done, cursor) VALUES (?,0,?)', 'open:acme/gadgets', '2026-03-01T00:00:00Z');
     expect(cov().problems).toEqual(['seeding: open:acme/gadgets (not finished)']);
     m.close();

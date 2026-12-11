@@ -3,7 +3,7 @@ import type { Config } from '../config.js';
 import type { Loaded } from './load.js';
 import { usFor } from './load.js';
 import { makeQuery } from './query.js';
-import type { Item, Kind } from './types.js';
+import type { Item, Kind, Ref } from './types.js';
 import { seedKeys } from '../mirror/feeds.js';
 import { excludedRepos } from '../mirror/ingest.js';
 
@@ -211,9 +211,26 @@ function computeIn(m: Mirror, config: Config, loaded: Loaded, who: string, now: 
     claimedAny.set(f, Math.max(claimedAny.get(f) ?? -Infinity, item.priority ?? 0));
     if (live(item)) claimedLive.set(f, Math.max(claimedLive.get(f) ?? -Infinity, item.priority ?? 0));
   }
-  const items = kept.filter(i => {
+  const claimed = kept.filter(i => {
     const claim = i.family ? (live(i) ? claimedLive : claimedAny).get(i.family) : undefined;
     return claim === undefined || claim < (i.priority ?? 0);
+  });
+  // A yielding kind (`assigned`) lists a card only when nothing else does. Its items say which PRs a card links to in
+  // `related`, and other kinds name the card in theirs, so this needs no reads of its own. It lives here, not in the
+  // kind, because a kind sees only its own items.
+  const yielding = new Set(loaded.kinds.filter(k => k.yields).map(k => k.id));
+  const ref = (r: Ref) => `${r.repo}#${r.number}`;
+  const bySelf = new Map<string, Item[]>(), byRelated = new Map<string, Item[]>();
+  const index = (map: Map<string, Item[]>, key: string, i: Item) => (map.get(key) ?? map.set(key, []).get(key)!).push(i);
+  for (const i of claimed) {
+    if (yielding.has(i.kind) || i.section === 'settled') continue;
+    index(bySelf, ref(i), i);
+    for (const r of i.related ?? []) index(byRelated, ref(r), i);
+  }
+  const items = claimed.filter(a => {
+    if (!yielding.has(a.kind)) return true;
+    const listing = [...bySelf.get(ref(a)) ?? [], ...byRelated.get(ref(a)) ?? [], ...(a.related ?? []).flatMap(r => bySelf.get(ref(r)) ?? [])];
+    return !listing.some(b => live(b) || !live(a));
   }).sort((a, b) => (a.openedAt ?? '').localeCompare(b.openedAt ?? ''));
   const owed = items.filter(i => i.section === 'owed'), unknown = items.filter(i => i.section === 'unknown');
   for (const i of all) for (const k of i.probes ?? []) decisive.add(k);
@@ -221,7 +238,8 @@ function computeIn(m: Mirror, config: Config, loaded: Loaded, who: string, now: 
   const covered = answerCoverage(coverage(m, loaded, config, now), [...owed, ...unknown], evidence, config.freshnessMs, now);
   return {
     who, us: [...us], asOf: new Date(now).toISOString(), coverage: covered,
-    owed, unknown, backlog: items.filter(i => i.section === 'backlog'), settled: items.filter(i => i.section === 'settled'), errors, evidence,
+    // The backlog, newest first: `owed` shows its newest rows, and a card moves up when someone touches it.
+    owed, unknown, backlog: items.filter(i => i.section === 'backlog').reverse(), settled: items.filter(i => i.section === 'settled'), errors, evidence,
   };
 }
 

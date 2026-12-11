@@ -140,6 +140,12 @@ export interface Kind {
   /** Sources this kind's answer depends on: 'issues', 'comments', 'review_comments', 'detail', 'board', 'assignments', 'probes'. */
   needs?: string[];
   priority?: number;
+  /**
+   * The kind is a catch-all for cards: none of its items is listed when an item of a kind that doesn't yield lists the
+   * same thread, a thread the item names in `related`, or names the item's thread in its own `related`. A backlog
+   * item never hides a live one, and a settled item, which isn't listed, hides nothing.
+   */
+  yields?: boolean;
   /** GETs to run during sync, so run() stays a local read. */
   probes?(q: Query): Probe[];
   run(q: Query): ItemDraft[];

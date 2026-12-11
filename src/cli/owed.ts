@@ -143,7 +143,7 @@ export async function owed(
   }
   if (result.backlog.length) {
     run.write('');
-    const shown = options.all ? result.backlog : result.backlog.slice(-8);
+    const shown = options.all ? result.backlog : result.backlog.slice(0, 8);
     const rest = shown.length < result.backlog.length ? `; newest ${shown.length}, --all for the rest` : '';
     run.write(`backlog, not owed (${result.backlog.length}${rest})`);
     for (const i of shown) run.write(`  ${short(i.repo, i.number, config.defaultRepo)}  ${i.why}  ${i.title.slice(0, 70)}`);

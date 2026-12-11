@@ -104,10 +104,10 @@ All requests go through `GitHub` (`github.ts`):
 
 `owed` answers one question: what are people on GitHub waiting on this person for? It is computed fresh on every call from the mirror, with nothing cached between calls.
 
-- **Kinds** produce items. Four are generic: unanswered mentions, an assigned card where someone else spoke last, review rounds to answer, and requested reviews. Packs add more (`docs/packs.md`). A kind gets a read-only `Query` and returns drafts, and it never does I/O.
+- **Kinds** produce items. Four are generic: unanswered mentions, an assigned card handed to you or where someone else spoke last, review rounds to answer, and requested reviews. Packs add more (`docs/packs.md`). A kind gets a read-only `Query` and returns drafts, and it never does I/O.
 - **One snapshot.** All kinds, and every person in `--team`, read one transaction. Reads are memoized across kinds and people and frozen, so a kind that sorts a shared list in place throws instead of reordering the next one's.
-- **Sections.** `owed` (do it), `unknown` (can't tell yet, for example a probe never answered), and `backlog` (past a window such as `reviewDays`, listed with its date).
-- **One item per piece of feedback.** Items in one `family` (a comment, a review) collapse to the highest-priority kind, and an item can `claim` other families. A live item always beats a backlog one.
+- **Sections.** `owed` (do it), `unknown` (can't tell yet, for example a probe never answered), and `backlog` (past a window such as `reviewDays`, or an open card assigned to you that nothing lists; newest first, each with its date).
+- **One item per piece of feedback.** Items in one `family` (a comment, a review) collapse to the highest-priority kind, and an item can `claim` other families. A live item always beats a backlog one. A kind that `yields` (the assigned-card kind) isn't listed for a card another kind lists, directly or through its linked PR.
 - **Coverage** checks every source the kinds rest on, for every repo that counts: feeds caught up within `freshnessMs`, one-time seeds finished, readable repos, the board's last full pull under 3 hours old, the scan and detail for repos with open PRs.
 - **Evidence.** Every probe answer a kind reads, whether it lists an item or keeps one off the list, is evidence. Its age counts. The scheduled pass rechecks `owed.who`'s evidence every time, and a read whose evidence is older than `freshnessMs` runs a probes-only pass first. An item resting on an answer that is still too old is marked STALE, and `owed` exits 2.
 - **The local join** is an optional command that adds facts only one machine knows (a local branch, a session's state) beside each item. It can't change an answer, and a failed join never fails `owed`.

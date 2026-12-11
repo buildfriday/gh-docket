@@ -22,9 +22,9 @@ function fixture() {
   const config = resolveConfig({ ...base, store: path.join(d, 'github.sqlite'), owed: { ...base.owed, packs: [pack] } });
   const m = Mirror.writer(config.store);
   m.run('INSERT INTO repo (name, readable, seen_at) VALUES (?,1,?)', REPO, ago(240));
-  const sources = ['issues', 'comments', 'review_comments'].map(f => `${f}:${REPO}`).concat(['threads', `scan:${REPO}`, `detail:${REPO}`, 'probes']);
+  const sources = ['issues', 'comments', 'review_comments', 'assignments'].map(f => `${f}:${REPO}`).concat(['threads', `scan:${REPO}`, `detail:${REPO}`, 'probes']);
   for (const key of sources) m.run('INSERT INTO source (key, caught_up_at, last_success) VALUES (?,?,?)', key, ago(0.01), ago(0.01));
-  m.run('INSERT INTO source (key, done) VALUES (?,1)', `open:${REPO}`);
+  m.run('INSERT INTO source (key, done) VALUES (?,1), (?,1)', `open:${REPO}`, 'assignment-history');
   return { config, m };
 }
 

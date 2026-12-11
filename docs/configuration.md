@@ -44,7 +44,7 @@ The token is shared with anything else that uses the same account. `apiFloor` is
 | `owed.who` | `null` | Who `gh-docket owed` asks about without `--who`. A scheduled sync keeps this person's answers fresh. |
 | `owed.agents` | `{}` | `{"person": ["agent-login"]}`: an agent's work counts as its person's. |
 | `owed.bots` | `[]` | Logins that are bots without GitHub's `[bot]` suffix. |
-| `owed.mentionDays` | 30 | Older unanswered mentions are out of scope. An older last comment on a card assigned to you goes to the backlog. |
+| `owed.mentionDays` | 30 | Older unanswered mentions are out of scope. An older last comment or assignment on a card assigned to you goes to the backlog. |
 | `owed.reviewDays` | 90 | A review round, a review request or a pack review older than this goes to the backlog, with its date. A request dates from the latest request to that reviewer. |
 | `owed.fyiPatterns` | `[]` | Regexes: a comment matching one needs nothing. |
 | `owed.notReplyPatterns` | `[]` | Regexes for your own routine notes, which don't count as a reply. A note does answer an ask that names every value its pattern captures: with ``"^Merged `([^`]+)` into `([^`]+)`"``, "Merged \`main\` into \`fix-login\`" answers "please merge main into fix-login" and nothing else. An ask that names several branches in backticks is answered once notes name each of them, or its PR has merged: "merge \`main\` into \`a\` and \`b\`" waits for both. |

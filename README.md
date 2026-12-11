@@ -1,6 +1,6 @@
 # gh-docket
 
-**What are people on GitHub waiting on you for?** gh-docket keeps a local SQLite mirror of one GitHub org and answers that from it in about two seconds: review rounds to answer, mentions nobody has answered, cards assigned to you where someone else spoke last, reviews requested of you, and whatever your team's own conventions add. The same mirror answers card reads, full-text search and SQL without touching the API.
+**What are people on GitHub waiting on you for?** gh-docket keeps a local SQLite mirror of one GitHub org and answers that from it in about two seconds: review rounds to answer, mentions nobody has answered, cards handed to you or where someone else spoke last, reviews requested of you, and whatever your team's own conventions add. The same mirror answers card reads, full-text search and SQL without touching the API.
 
 ```
 $ gh-docket owed
