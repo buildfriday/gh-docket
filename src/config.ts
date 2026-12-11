@@ -45,7 +45,7 @@ export interface Config {
     agents: Record<string, string[]>;
     /** Accounts that are bots even without GitHub's [bot] suffix. */
     bots: string[];
-    /** Unanswered mentions older than this are out of scope. */
+    /** Unanswered mentions older than this are out of scope; an older last comment on an assigned card goes to the backlog. */
     mentionDays: number;
     /** A review round older than this many days is listed in the backlog, not as owed. */
     reviewDays: number;

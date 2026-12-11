@@ -80,7 +80,10 @@ export interface Query {
   probe(key: string, options?: { history?: boolean }): ProbeResult | null;
   /** Read-only SQL for the question nobody planned. */
   sql(text: string, ...params: Array<string | number | null>): Array<Record<string, unknown>>;
-  /** @login mentions in text, case-insensitive, skipping quoted lines. */
+  /**
+   * The logins a text addresses with @, lowercased. It skips references: quoted lines, code, GitHub's reply header
+   * (`<sub>↳ In reply to [@x](…)</sub>` opening the text) and possessives (`@x's review`).
+   */
   mentions(text: string | null | undefined): string[];
 }
 

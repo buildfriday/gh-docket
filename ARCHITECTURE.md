@@ -95,7 +95,7 @@ All requests go through `GitHub` (`github.ts`):
 
 `owed` answers one question: what are people on GitHub waiting on this person for? It is computed fresh on every call from the mirror, with nothing cached between calls.
 
-- **Kinds** produce items. Three are generic: unanswered mentions, review rounds to answer, and requested reviews. Packs add more (`docs/packs.md`). A kind gets a read-only `Query` and returns drafts, and it never does I/O.
+- **Kinds** produce items. Four are generic: unanswered mentions, an assigned card where someone else spoke last, review rounds to answer, and requested reviews. Packs add more (`docs/packs.md`). A kind gets a read-only `Query` and returns drafts, and it never does I/O.
 - **One snapshot.** All kinds, and every person in `--team`, read one transaction. Reads are memoized across kinds and people and frozen, so a kind that sorts a shared list in place throws instead of reordering the next one's.
 - **Sections.** `owed` (do it), `unknown` (can't tell yet, for example a probe never answered), and `backlog` (past a window such as `reviewDays`, listed with its date).
 - **One item per piece of feedback.** Items in one `family` (a comment, a review) collapse to the highest-priority kind, and an item can `claim` other families. A live item always beats a backlog one.

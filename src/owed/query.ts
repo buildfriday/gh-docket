@@ -30,15 +30,25 @@ const toComment = (kind: Comment['kind'], r: any): Comment => ({
   ...(kind === 'review_comment' ? { reviewId: r.review_id, inReplyTo: r.in_reply_to, path: r.path } : {}),
 });
 
-/** Strip quoted lines and code before looking for @mentions. */
+/**
+ * GitHub's reply header, when a comment opens with one: `<sub>↳ In reply to [@LOGIN](URL)</sub>`. Group 1 is the
+ * link text: `@LOGIN` (a bot's carries `[bot]`), or a label such as "the review".
+ */
+export const REPLY_HEADER = /^\s*<sub>↳ In reply to \[([^\n]*?)\]\([^)\s]*\)<\/sub>/;
+
+/**
+ * The logins a text addresses with @. Quoted lines, code, the reply header (it names whom the comment answers) and a
+ * possessive (`@x's review` talks about x) are references, not addresses, so they are skipped.
+ */
 export function mentionsIn(text: string | null | undefined): string[] {
   if (!text) return [];
   const live = text
+    .replace(REPLY_HEADER, '')
     .replace(/```[\s\S]*?```/g, '')
     .replace(/`[^`\n]*`/g, '')
     .split('\n').filter(line => !/^\s*>/.test(line)).join('\n');
   const out = new Set<string>();
-  for (const m of live.matchAll(/(^|[^\w`/.-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))(?![\w-])/g)) out.add(m[2].toLowerCase());
+  for (const m of live.matchAll(/(^|[^\w`/.-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))(?![\w-])(?!['’]s\b)/g)) out.add(m[2].toLowerCase());
   return [...out];
 }
 

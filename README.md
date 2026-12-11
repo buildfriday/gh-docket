@@ -1,6 +1,6 @@
 # gh-docket
 
-**What are people on GitHub waiting on you for?** gh-docket keeps a local SQLite mirror of one GitHub org and answers that from it in about two seconds: review rounds to answer, mentions nobody has answered, reviews requested of you, and whatever your team's own conventions add. The same mirror answers card reads, full-text search and SQL without touching the API.
+**What are people on GitHub waiting on you for?** gh-docket keeps a local SQLite mirror of one GitHub org and answers that from it in about two seconds: review rounds to answer, mentions nobody has answered, cards assigned to you where someone else spoke last, reviews requested of you, and whatever your team's own conventions add. The same mirror answers card reads, full-text search and SQL without touching the API.
 
 ```
 $ gh-docket owed
@@ -79,7 +79,7 @@ A read whose mirror is over five minutes old syncs first, capped at 20 seconds. 
 
 ## Teach it your team's conventions
 
-The three built-in kinds cover mentions, review rounds and review requests. A **pack** is a small ES module that adds your own: a QA hand-off nobody answered, a merge bot's failure comment on your branch, a board column that means it's your turn. A pack reads the mirror and can declare **probes**, GETs gh-docket runs during sync (a branch head, a compare), so the pack itself stays a local read. [`examples/merge-ready.mjs`](examples/merge-ready.mjs) is a working one to copy (approved PRs to merge, or to update first when the base has moved on), and [packs, probes and the local join](docs/packs.md) is the contract.
+The four built-in kinds cover mentions, cards assigned to you, review rounds and review requests. A **pack** is a small ES module that adds your own: a QA hand-off nobody answered, a merge bot's failure comment on your branch, a board column that means it's your turn. A pack reads the mirror and can declare **probes**, GETs gh-docket runs during sync (a branch head, a compare), so the pack itself stays a local read. [`examples/merge-ready.mjs`](examples/merge-ready.mjs) is a working one to copy (approved PRs to merge, or to update first when the base has moved on), and [packs, probes and the local join](docs/packs.md) is the contract.
 
 ## Docs
 

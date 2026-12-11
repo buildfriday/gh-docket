@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Mirror } from '../../src/mirror/store.js';
 import { loadConfig, resolveConfig } from '../../src/config.js';
-import { computeOwed, computeTeam } from '../../src/owed/engine.js';
-import { genericKinds } from '../../src/owed/kinds.js';
+import { computeOwed, computeTeam, queryFor } from '../../src/owed/engine.js';
+import { genericKinds, reviewRound } from '../../src/owed/kinds.js';
 import type { Loaded } from '../../src/owed/load.js';
 import { owed } from '../../src/cli/owed.js';
 import { makeRun } from '../../src/cli/common.js';
@@ -42,6 +42,19 @@ function comment(m: Mirror, number: number, id: number, author: string, body: st
   m.run('INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,?,?,?,?,?,?,?,?)',
     id, REPO, number, author, body, at, at, `https://github.com/${REPO}/issues/${number}#issuecomment-${id}`, m.next());
 }
+function issue(m: Mirror, number: number, assignees: string[] = [], state: 'open' | 'closed' = 'open') {
+  m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, closed_at, html_url, seq) VALUES (?,?,?,0,?,'Card','rev-b',?,?,?,?,?)`,
+    REPO, number, number, state, T(1), T(9), state === 'closed' ? T(8) : null, `https://github.com/${REPO}/issues/${number}`, m.next());
+  for (const login of assignees) m.run('INSERT INTO thread_assignee VALUES (?,?,?)', REPO, number, login);
+}
+/** The stored answer of the reaction probe on an issue comment: one reaction. */
+function react(m: Mirror, commentId: number, content: string, login: string) {
+  m.run(`INSERT INTO probe (key, path, status, data, fetched_at) VALUES (?,?,200,?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data`,
+    `reactions:comment:${commentId}`, `repos/${REPO}/issues/comments/${commentId}/reactions`, JSON.stringify([{ content, user: { login } }]), T(10));
+}
+/** GitHub's reply header, as it opens a comment that replies to another. */
+const replyHeader = (login: string, number: number, id: number) =>
+  `<sub>↳ In reply to [@${login}](https://github.com/${REPO}/issues/${number}#issuecomment-${id})</sub>`;
 const owedIds = (m: Mirror) => computeOwed(m, loadConfig(), loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
 
 describe('review round', () => {
@@ -156,6 +169,57 @@ describe('review request window', () => {
   });
 });
 
+describe('requested review', () => {
+  it('is settled while one of us has asked for changes on the head, until a commit that is not a merge or a new request', () => {
+    const m = store();
+    pr(m, 120, 'rev-b', 'c1');
+    commit(m, 120, 'c1', 1, 'rev-b', T(2));
+    m.run("INSERT INTO review_request (repo, number, reviewer, requested_at) VALUES (?,120,'dev-a',?)", REPO, T(3));
+    expect(owedIds(m)).toEqual(['review-requested:120:requested']);
+    // The person was asked; their agent asked for changes on the head.
+    review(m, 120, 1201, 'agent-a', 'CHANGES_REQUESTED', 'c1', T(4));
+    expect(owedIds(m)).toEqual([]);
+    const settled = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW).settled;
+    expect(settled.map(i => [i.kind, i.number, i.why])).toEqual([['review-requested', 120, 'changes requested at head; the author moves next']]);
+    // A reply in one of its threads is a COMMENTED review: no verdict, so the turn stays with the author.
+    review(m, 120, 1202, 'agent-a', 'COMMENTED', 'c1', T(4, 13), '');
+    expect(owedIds(m)).toEqual([]);
+    // The author merges the base in: the code reviewed is unchanged.
+    commit(m, 120, 'm1', 2, 'rev-b', T(5), 2);
+    m.run("UPDATE pull SET head_sha='m1' WHERE number=120");
+    expect(owedIds(m)).toEqual([]);
+    // Asked again after the review: a new ask.
+    m.run('UPDATE review_request SET requested_at=? WHERE number=120', T(4, 18));
+    expect(owedIds(m)).toEqual(['review-requested:120:requested']);
+    m.run('UPDATE review_request SET requested_at=? WHERE number=120', T(3));
+    // The author pushes real work.
+    commit(m, 120, 'c2', 3, 'rev-b', T(6));
+    m.run("UPDATE pull SET head_sha='c2' WHERE number=120");
+    expect(owedIds(m)).toEqual(['review-requested:120:requested']);
+    // The reviewed commit gone from the stored history: it covers only the head itself.
+    m.run('DELETE FROM pr_commit WHERE number=120');
+    expect(owedIds(m)).toEqual(['review-requested:120:requested']);
+    m.run("UPDATE pull SET head_sha='c1' WHERE number=120");
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+
+  it('stays owed, unchanged, after an approval or a comment review by our agent', () => {
+    const m = store();
+    for (const [number, state] of [[121, 'APPROVED'], [122, 'COMMENTED']] as const) {
+      pr(m, number, 'rev-b', 'c1');
+      commit(m, number, 'c1', 1, 'rev-b', T(2));
+      m.run("INSERT INTO review_request (repo, number, reviewer, requested_at) VALUES (?,?,'dev-a',?)", REPO, number, T(3));
+      review(m, number, number * 10, 'agent-a', state, 'c1', T(4), 'Reads fine to me');
+    }
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => [i.kind, i.number, i.openedAt, i.why])).toEqual([
+      ['review-requested', 121, T(3), 'dev-a requested by rev-b'], ['review-requested', 122, T(3), 'dev-a requested by rev-b']]);
+    expect(r.settled).toEqual([]);
+    m.close();
+  });
+});
+
 describe('card comment on our PR', () => {
   it('is answered on its own card or the PR, not by our note on another card or a routine merge note', () => {
     const m = store();
@@ -246,6 +310,23 @@ describe('card comment on our PR', () => {
     m.close();
   });
 
+  it('is answered by our reaction to it, but not by our 👀', () => {
+    const m = store();
+    pr(m, 130, 'agent-a', 'c1');
+    commit(m, 130, 'c1', 1, 'agent-a', T(2));
+    card(m, 130, 131);
+    comment(m, 131, 1311, 'rev-b', '@dev-a the empty state still spins', T(3));
+    expect(owedIds(m)).toEqual(['review-round:130:1311']);
+    // The reaction is a probe the kind declares, so sync asks GitHub for it.
+    expect(reviewRound.probes!(queryFor(m, loadConfig(), loaded, 'dev-a', NOW)))
+      .toEqual([{ key: 'reactions:comment:1311', path: `repos/${REPO}/issues/comments/1311/reactions?per_page=100` }]);
+    react(m, 1311, 'eyes', 'agent-a');
+    expect(owedIds(m)).toEqual(['review-round:130:1311']);
+    react(m, 1311, '+1', 'agent-a');
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+
   it("lists a reviewer's fresh card comment on its own when their round is past the window, not inside the old round", () => {
     const m = store();
     const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString().replace('.000Z', 'Z');
@@ -318,6 +399,103 @@ describe('unanswered mention', () => {
     comment(m, 21, 812, 'rev-b', 'LGTM, closing. @dev-a fyi', T(5));
     comment(m, 21, 813, 'rev-b', '@dev-a please open a follow-up card', T(7));
     expect(owedIds(m)).toEqual(['unanswered-mention:21:813']);
+    m.close();
+  });
+});
+
+describe('an address, not a reference', () => {
+  it("opens no mention for an @ in GitHub's reply header or a possessive, and still lists one addressed to us", () => {
+    const m = store();
+    issue(m, 110);
+    comment(m, 110, 1101, 'rev-b', `${replyHeader('dev-a', 110, 1100)}\n\nWhich option do you want?`, T(3));
+    comment(m, 110, 1102, 'rev-b', "This answers @dev-a's review.", T(4));
+    comment(m, 110, 1103, 'rev-b', 'Done, per @agent-a’s note.', T(5));
+    comment(m, 110, 1104, 'rev-b', "This answers @dev-a's review. @dev-a can you confirm?", T(6));
+    comment(m, 110, 1105, 'rev-c', `${replyHeader('rev-b', 110, 1104)}\r\n\r\n@dev-a can you confirm too?`, T(7));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => [`${i.kind}:${i.number}:${i.eventId}`, i.why])).toEqual([
+      ['unanswered-mention:110:1104', "rev-b: This answers @dev-a's review. @dev-a can you confirm?"],
+      ['unanswered-mention:110:1105', 'rev-c: @dev-a can you confirm too?'],
+    ]);
+    m.close();
+  });
+});
+
+describe('on your card', () => {
+  const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString().replace('.000Z', 'Z');
+
+  it('lists the last word on a card only once the card is assigned to one of us, whatever it says', () => {
+    const m = store();
+    issue(m, 140);
+    comment(m, 140, 1401, 'dev-a', 'Pushed a fix for the export.', T(3));
+    comment(m, 140, 1402, 'rev-b', 'Which build has it?', T(4));
+    // Not ours: a reply to our comment that doesn't @ us asks nothing of us.
+    expect(owedIds(m)).toEqual([]);
+    m.run("INSERT INTO thread_assignee VALUES (?,140,'rev-c')", REPO);
+    expect(owedIds(m)).toEqual([]);
+    m.run("INSERT INTO thread_assignee VALUES (?,140,'agent-a')", REPO);
+    expect(owedIds(m)).toEqual(['assigned:140:1402']);
+    // A bot speaking after it doesn't change whose word is last.
+    comment(m, 140, 1403, 'ci-bot', 'Build 12 passed.', T(5));
+    expect(owedIds(m)).toEqual(['assigned:140:1402']);
+    // A last word that @s us is listed once, as the mention.
+    comment(m, 140, 1404, 'rev-b', '@dev-a which build has it?', T(6));
+    expect(owedIds(m)).toEqual(['unanswered-mention:140:1404']);
+    m.close();
+  });
+
+  it('is answered by our reply or reaction, and asks nothing when the last word is addressed to someone else', () => {
+    const m = store();
+    issue(m, 141, ['dev-a']);
+    comment(m, 141, 1411, 'rev-b', 'Which build has it?', T(4));
+    expect(owedIds(m)).toEqual(['assigned:141:1411']);
+    react(m, 1411, 'eyes', 'agent-a');
+    expect(owedIds(m)).toEqual(['assigned:141:1411']);
+    react(m, 1411, 'heart', 'dev-a');
+    expect(owedIds(m)).toEqual([]);
+    m.run('DELETE FROM probe');
+    comment(m, 141, 1412, 'agent-a', 'Build 12.', T(5));
+    expect(owedIds(m)).toEqual([]);
+    comment(m, 141, 1413, 'rev-b', '@rev-c can you check build 12?', T(6));
+    expect(owedIds(m)).toEqual([]);
+    comment(m, 141, 1414, 'rev-b', 'And does it cover the monthly export?', T(7));
+    expect(owedIds(m)).toEqual(['assigned:141:1414']);
+    // A teammate answers the asker: only the last word counts, and it replies to someone else.
+    comment(m, 141, 1415, 'rev-c', `${replyHeader('rev-b', 141, 1414)}\n\nIt does, since build 12.`, T(8));
+    expect(owedIds(m)).toEqual([]);
+    m.close();
+  });
+
+  it("lists a reply to us under GitHub's header, with no @, as the last word on our card", () => {
+    const m = store();
+    issue(m, 146, ['dev-a']);
+    comment(m, 146, 1461, 'dev-a', 'The monthly totals are in the export now.', T(3));
+    comment(m, 146, 1462, 'rev-b', `${replyHeader('dev-a', 146, 1461)}\n\nHow large are the monthly files?`, T(4));
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(r.owed.map(i => [i.kind, i.eventId, i.why])).toEqual([['assigned', 1462, 'rev-b: How large are the monthly files?']]);
+    m.close();
+  });
+
+  it('skips a closed card and a pull request, puts an old last word in the backlog, and yields to a pack that settles it', () => {
+    const m = store();
+    issue(m, 142, ['dev-a'], 'closed');
+    comment(m, 142, 1421, 'rev-b', 'Which build has it?', T(9));
+    pr(m, 143, 'rev-b', 'c1');
+    m.run("INSERT INTO thread_assignee VALUES (?,143,'dev-a')", REPO);
+    comment(m, 143, 1431, 'rev-b', 'Which build has it?', T(4));
+    issue(m, 144, ['dev-a']);
+    comment(m, 144, 1441, 'rev-b', 'Which build has it?', daysAgo(31));
+    issue(m, 145, ['dev-a']);
+    comment(m, 145, 1451, 'rev-b', 'Every check passed.', T(4));
+    const ids = (items: Array<{ kind: string; number: number; eventId: string | number }>) => items.map(i => `${i.kind}:${i.number}:${i.eventId}`);
+    const r = computeOwed(m, loadConfig(), loaded, 'dev-a', NOW);
+    expect(ids(r.owed)).toEqual(['assigned:145:1451']);
+    expect(ids(r.backlog)).toEqual(['assigned:144:1441']);
+    const passed = { id: 'passed-report', title: 'Passed report', next: 'nothing', section: 'settled' as const, priority: 10, needs: [], run: () => [
+      { repo: REPO, number: 145, eventId: 1451, title: 'Card', openedBy: 'rev-b', openedAt: T(4), url: 'u', why: 'every check passed', family: 'comment:1451' }] };
+    const s = computeOwed(m, loadConfig(), { ...loaded, kinds: [...genericKinds, passed] }, 'dev-a', NOW);
+    expect(ids([...s.owed, ...s.unknown, ...s.backlog])).toEqual(['assigned:144:1441']);
+    expect(ids(s.settled)).toEqual(['passed-report:145:1451']);
     m.close();
   });
 });
