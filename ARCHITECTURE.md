@@ -1,6 +1,6 @@
 # Architecture
 
-gh-docket has two halves. A collector keeps a SQLite mirror of one GitHub org current, and reads answer from that mirror instead of from GitHub. One process writes at a time; any number read. GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a mutation.
+gh-docket has two halves. A collector keeps a SQLite mirror of one GitHub org current, and reads answer from that mirror instead of from GitHub. One process writes at a time; any number read. The collector and every read use a client that sends GET requests and GraphQL queries, never a mutation. Writing to GitHub is three opt-in verbs with their own client and token ([Writes](#writes)).
 
 The design rests on one rule: **a read that can't be sure says so.** Every source records when it last caught up and what went wrong, and every read reports how old its data is. When something it depends on is stale or failed, the command still answers but exits 2 and names the source. It never prints a clean empty list it can't back up.
 
@@ -24,6 +24,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/mirror/reconcile.ts` | A complete read of one thread (`issue --refresh`, `card --refresh`), the only path that marks deleted comments. |
 | `src/mirror/lock.ts` | The cross-process writer lock. |
 | `src/mirror/health.ts` | Whether one source is current, the test owed's coverage and the reads both apply. |
+| `src/write/` | The opt-in writes: `github-writer.ts` (the writer's client), `cycle.ts` (who, live read, already, gates, one write, read-back), `targets.ts` (what a verb acts on), `gates.ts` and `types.ts` (the gate contract). Loaded only by the write verbs. |
 | `src/owed/` | The owed engine: `engine.ts` (items, coverage, evidence), `kinds.ts` (the generic kinds), `query.ts` (what kinds may read), `load.ts` (packs), `join.ts` (the local join), `types.ts` (the pack contract). |
 | `tests/` | Mirrors `src/`. Every test runs against a temporary store and a fake GitHub. |
 
@@ -93,7 +94,7 @@ A probe is a GET an owed kind declares (a branch head, a compare, a comment's re
 
 ### Quota and failure
 
-All requests go through `GitHub` (`github.ts`):
+Every read request goes through `GitHub` (`github.ts`):
 
 - A pass stops when REST or GraphQL remaining falls below `apiFloor`, which leaves the rest for anything else using the token. When only GraphQL is low, the REST work (feeds and probes) still runs.
 - `Retry-After`, a 429, an exhausted quota and a secondary rate limit are back-offs: the time is stored, and passes don't start until it passes.
@@ -122,11 +123,25 @@ All requests go through `GitHub` (`github.ts`):
 - **Evidence.** Every probe answer a kind reads, whether it lists an item or keeps one off the list, is evidence. Its age counts. The scheduled pass rechecks `owed.who`'s evidence every time, and a read whose evidence is older than `freshnessMs` runs a probes-only pass first. An item resting on an answer that is still too old is marked STALE, and `owed` exits 2.
 - **The local join** is an optional command that adds facts only one machine knows (a local branch, a session's state) beside each item. It can't change an answer, and a failed join never fails `owed`.
 
+## Writes
+
+`ack`, `reply` and `post` are off until the config has a `write` block, and dispatch loads them, their client and their token only when one of them runs; no read and no sync touches any of it. [docs/writes.md](docs/writes.md) is the user's view and the gate contract; this is how it holds together.
+
+- **Who.** `GitHubWriter` is its own class, not a loosened `GitHub`. It GETs `/user` with the writer's token before anything else and refuses unless the login is the writer the call named. It stops on a back-off and never repeats a write.
+- **Already, without a journal.** Before sending, the live read looks at our latest comment on the thread (or in the review thread), or our reactions on the comment. The same text, or our 👍, means the write is done. That one rule makes an uncertain write safe to run again: a lost answer exits 4, and the next identical call finds the comment if it landed. Only the latest comment decides, so a deliberate repeat later still posts.
+- **The mirror is written only from reader reads.** After a write, the read client fetches it again with the reader's token under the writer lock and stores it through the feeds' upserts (for `ack`, the reaction probe `owed` reads), so their newer-wins checks apply and nothing only a writer can see enters the mirror. When the reader can't see it, the writer's read verifies it and nothing is stored (`mirror: "skipped"`); when the lock stays busy for 10 s, the next sync stores it (`"pending"`). A busy lock never fails a write that succeeded.
+- **Targets are typed.** An owed item carries the `target` a verb acts on (a comment, a review, or the card), set by the kind that made it, so an item id resolves to what to react to or answer, and a verb refuses a target it can't settle, naming the one that can.
+- **Gates** are commands, run with no shell, each with one deadline, their output drained and capped. Before a write, the first that doesn't allow refuses it; after, a failure is a warning carrying its input.
+
 ## Invariants
 
 These are what the tests defend. A change that breaks one needs a very good reason and a new test.
 
-- GitHub is read-only.
+- Reads never write to GitHub, and no read or sync loads a writer token.
+- A write goes out only as the account the call named.
+- A write never passes text through argv.
+- A write is sent once. One that can't be verified exits 4, and running it again sends nothing if it landed.
+- The mirror is written only from reads made with the reader's token.
 - One writer at a time. Readers never write.
 - A partial or failed answer never deletes a stored fact.
 - A cursor moves only in the transaction that stores its rows.

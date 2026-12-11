@@ -16,13 +16,13 @@ npm run gh-docket -- status         # run from source (tsx), with GH_DOCKET_CONF
 
 ## Rules
 
-1. **GitHub is read-only.** GET requests and GraphQL queries only. `GitHub.graphql()` refuses anything that looks like a mutation; don't add a write path around it.
-2. **Every request goes through the `GitHub` client**, so the quota floor, `Retry-After`, secondary limits and the reader check apply to it. Prefer conditional requests (ETags) and say what a new request costs per pass.
+1. **Reads never write to GitHub.** The collector and every read use the `GitHub` client: GET requests and GraphQL queries only, and `GitHub.graphql()` refuses anything that looks like a mutation. Don't add a write path to it or around it. Writes are the opt-in verbs `ack`, `reply` and `post`, in `src/write/`, with their own client and their own token, off until a `write` block is configured and loaded only when one of them runs. A write goes out only as the account the call named, is sent once, and is verified by reading it back or reported as uncertain ([docs/writes.md](docs/writes.md)).
+2. **Every request goes through a client.** Reads use `GitHub`, so the quota floor, `Retry-After`, secondary limits and the reader check apply to them. Writes use `GitHubWriter`, which checks the writer's login first, stops on a back-off and never repeats a write. Prefer conditional requests (ETags) and say what a new request costs per pass.
 3. **Tests never call GitHub.** Use the fakes in `tests/` (`fake-github.ts`, the board and PR-list fakes) or a fake `fetch`. Fixtures are synthetic: no real org, logins, issue text or label names in `src/` or `tests/`.
 4. **Organization-specific rules go in a pack**, never in `src/`. If a pack needs something the `Query` doesn't offer, extend the `Query` generically.
 5. **A read that can't be sure says so.** When data is missing, stale or failed, answer from what there is, exit 2, and name the source. Never print an empty list with exit 0 that the mirror can't back.
 6. **A partial answer never deletes a fact.** Only an explicit "gone" (`NOT_FOUND`, a complete read that no longer lists it) removes a stored row.
-7. **The token never appears in argv, logs, errors or test output.** It is read from a file, an env var or a command.
+7. **No token appears in argv, logs, errors or test output.** A token is read from a file, an env var or a command. A write's text never passes through argv either: it comes from a file or stdin.
 8. **Schema changes** bump `SCHEMA` in `src/mirror/store.ts`, add a `MIGRATIONS` step for existing stores and change the DDL for fresh ones. A reader refuses a store whose schema differs from its own, so on a machine with an installed build, migrate with the new build and reinstall straight after: `node <apps>/<commit>/gh-docket.mjs sync`, then `node install.mjs`. Reads fail for the seconds between the two.
 
 ## Tests

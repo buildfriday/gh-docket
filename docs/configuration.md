@@ -15,9 +15,11 @@ A minimal config:
 
 ## The token
 
-gh-docket only reads, so give it a read-only token. It needs read access to the org's repositories (issues, pull requests, and contents for the branch and compare probes packs use) and, if you mirror a board, to that project. With a classic token that is `repo`, `read:org` and `read:project`. `reader` must be the token's own login: gh-docket checks `/user` before every pass and reads nothing if it differs.
+The collector and every read only read, so give `token` a read-only token. It needs read access to the org's repositories (issues, pull requests, and contents for the branch and compare probes packs use) and, if you mirror a board, to that project. With a classic token that is `repo`, `read:org` and `read:project`. `reader` must be the token's own login: gh-docket checks `/user` before every pass and reads nothing if it differs.
 
 The token is shared with anything else that uses the same account. `apiFloor` is what each pass leaves for them.
+
+The write verbs (`ack`, `reply`, `post`) never use this token. They are off until you add a `write` block, which names each writer's own token ([writes](writes.md)). No read loads a writer token.
 
 ## Keys
 
@@ -41,6 +43,10 @@ The token is shared with anything else that uses the same account. `apiFloor` is
 | `branchPattern` | `null` | Regex with one group: a PR whose head branch matches links to that card number. |
 | `maxProbes` | 80 | Probe GETs one pass may spend on declared probes. The owed recheck may go past it. |
 | `localJoin` | `null` | Command for facts only this machine knows (`docs/packs.md`). |
+| `write` | `null` | Turns the write verbs on: `{"as", "writers", "gates"}`. Off while `null`. |
+| `write.as` | (required in `write`) | The writer used without `--as`; one of `write.writers`. |
+| `write.writers` | (required in `write`) | `{"login": tokenSource}`: each login gh-docket may write as and where its token comes from, in the same forms as `token`. A write refuses unless `/user` with that token returns that login. |
+| `write.gates` | `[]` | Commands, each an argv array whose first element is a real executable, that every write runs before and after it ([writes](writes.md#gates)). |
 | `owed.who` | `null` | Who `gh-docket owed` asks about without `--who`. A scheduled sync keeps this person's answers fresh. |
 | `owed.agents` | `{}` | `{"person": ["agent-login"]}`: an agent's work counts as its person's. |
 | `owed.bots` | `[]` | Logins that are bots without GitHub's `[bot]` suffix. |

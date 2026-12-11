@@ -23,7 +23,7 @@ review (1)
 
 GitHub notifications tell you something happened. They don't tell you whether you already answered it, whether someone else did, or whether the card closed since. gh-docket works that out from the threads themselves, and when it can't be sure (a feed behind, a check never answered) it says so instead of printing a clean list.
 
-GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a mutation.
+The collector and every read use a client that sends GET requests and GraphQL queries, never a mutation. Three write verbs, off until you configure them, settle what `owed` lists: a 👍, a reply where the ask was made, a new comment. They use their own client and token, check the token's account, run your gates, and read back what they wrote.
 
 ## Commands
 
@@ -37,10 +37,13 @@ GitHub is read-only to gh-docket: GET requests and GraphQL queries, never a muta
 | `gh-docket issue N` | One thread as JSON, with a reader token for `--since` deltas. |
 | `gh-docket search TEXT` | Full-text search over threads, comments and reviews. |
 | `gh-docket sql QUERY` | One read-only `SELECT` against the mirror. |
+| `gh-docket ack ITEM\|COMMENT` | Opt-in: a 👍 that settles an ask, then `owed` drops it with no sync. |
+| `gh-docket reply ITEM\|COMMENT --body FILE` | Opt-in: answer a comment or review where it was made, under GitHub's reply header. |
+| `gh-docket post N --body FILE` | Opt-in: a new comment on a card or PR. Running it again posts nothing. |
 | `gh-docket sync` / `gh-docket backfill` | Keep the mirror current / walk older history. |
 | `gh-docket status` / `gh-docket stats` | Every source's freshness and errors / what commands cost. |
 
-A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` is a table of what you might want and the command for it, and `gh-docket CMD --help` shows one command with every flag. A `gh` command typed in its place (`issue view N`, `pr view N`, `api …/comments/ID`) gets one line naming the command that answers it, or saying the mirror doesn't hold it and to use `gh`. Every read says how old its data is, and every command exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error.
+A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` is a table of what you might want and the command for it, and `gh-docket CMD --help` shows one command with every flag. A `gh` command typed in its place (`issue view N`, `pr view N`, `issue comment N`, `api …/comments/ID`) gets one line naming the command that answers it, or saying the mirror doesn't hold it and to use `gh`. Every read says how old its data is, and every read exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error. A write prints one JSON object and exits `0` done, `2` refused before sending, `4` sent but not verified, or `1` error ([writes](docs/writes.md)).
 
 ## Quick start
 
@@ -88,6 +91,7 @@ The four built-in kinds cover mentions, cards assigned to you, review rounds and
 
 - [Configuration](docs/configuration.md): every key, and what the token needs.
 - [Packs, probes and the local join](docs/packs.md): extending `owed`.
+- [Writes](docs/writes.md): turning on `ack`, `reply` and `post`, what a write does, and the gate contract.
 - [Architecture](ARCHITECTURE.md): the store, a sync pass, freshness and coverage, the owed engine.
 - [Contributing](CONTRIBUTING.md): how to work in this repo.
 
