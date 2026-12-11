@@ -8,8 +8,8 @@ export const SCHEMA = 6;
 /**
  * Who assigned or unassigned whom on a thread, and when: the repo issue-events feed and the timeline repair both write
  * here, so a row is keyed by what it says rather than by either API's id. `id` is the REST event id when the feed
- * delivered it (null from the GraphQL timeline). `assignment_read` holds when a thread's timeline was last read, so
- * the repair reads a card again only after it changes.
+ * delivered it (null from the GraphQL timeline). `assignment_read` holds when the repair last accepted a read of a
+ * thread's timeline (see repairAssignments), so it reads a card again only after it changes.
  */
 const ASSIGNMENTS = `
 CREATE TABLE assignment_event (repo TEXT NOT NULL, number INTEGER NOT NULL, event TEXT NOT NULL, actor TEXT,

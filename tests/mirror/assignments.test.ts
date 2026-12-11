@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Mirror, SCHEMA } from '../../src/mirror/store.js';
 import { GitHub } from '../../src/mirror/github.js';
-import { walkAssignments, repairAssignments } from '../../src/mirror/assignments.js';
+import { walkAssignments, repairAssignments, REPAIR_BATCH, REPAIR_CAP } from '../../src/mirror/assignments.js';
 import { syncPass } from '../../src/mirror/sync.js';
 import { loadConfig, resolveConfig } from '../../src/config.js';
 import { coverage } from '../../src/owed/engine.js';
@@ -147,17 +147,24 @@ describe('the issue events feed', () => {
 });
 
 describe('the assignment history of cards the feed has no event for', () => {
-  /** A GraphQL endpoint answering timeline reads from `timelines` (by card number) and recording each query. */
-  function timelines(answers: Record<number, Array<{ type: string; at: string; actor: string; assignee: string; bot?: boolean }> | 'gone'>) {
+  /**
+   * A GraphQL endpoint answering timeline reads from `timelines` (by card number) and recording each query. A card in
+   * `shortened` gets only its oldest that-many events when the query asks for more than one issue, as GitHub answered
+   * heavy queries: no error, and a `totalCount` to match.
+   */
+  function timelines(answers: Record<number, Array<{ type: string; at: string; actor: string; assignee: string; bot?: boolean }> | 'gone'>,
+    shortened: Record<number, number> = {}) {
     const queries: string[] = [];
     const fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
       const { query } = JSON.parse(String(init!.body));
       queries.push(query);
       const r0: Record<string, unknown> = {}, errors: unknown[] = [];
-      for (const [, n] of String(query).matchAll(/i(\d+): issue/g)) {
-        const a = answers[Number(n)];
+      const asked = [...String(query).matchAll(/i(\d+): issue/g)].map(x => Number(x[1]));
+      for (const n of asked) {
+        const a = answers[n];
         if (a === 'gone') { r0[`i${n}`] = null; errors.push({ type: 'NOT_FOUND', path: ['r0', `i${n}`], message: 'Could not resolve' }); continue; }
-        r0[`i${n}`] = a ? { timelineItems: { nodes: a.map(e => ({ __typename: e.type, createdAt: e.at,
+        const given = a && asked.length > 1 && shortened[n] !== undefined ? a.slice(0, shortened[n]) : a;
+        r0[`i${n}`] = given ? { timelineItems: { totalCount: given.length, nodes: given.map(e => ({ __typename: e.type, createdAt: e.at,
           actor: { __typename: e.bot ? 'Bot' : 'User', login: e.actor }, assignee: { __typename: 'User', login: e.assignee } })) } } : null;
         if (!a) errors.push({ path: ['r0', `i${n}`], message: 'Something went wrong' });
       }
@@ -165,6 +172,8 @@ describe('the assignment history of cards the feed has no event for', () => {
     }) as typeof globalThis.fetch;
     return { gh: client(fetch), queries };
   }
+  const asked = (query: string) => [...query.matchAll(/i(\d+): issue/g)].map(x => Number(x[1]));
+  const marked = (m: Mirror) => m.all<{ number: number }>('SELECT number FROM assignment_read ORDER BY number').map(r => r.number);
   function cards() {
     const m = Mirror.writer(file());
     const card = (n: number, assignees: string[], state = 'open', updated = base) => {
@@ -190,9 +199,9 @@ describe('the assignment history of cards the feed has no event for', () => {
       5: [{ type: 'UnassignedEvent', at: at(base, 10), actor: 'rev-b', assignee: 'agent-a' }, { type: 'AssignedEvent', at: at(base, 20), actor: 'flow', assignee: 'agent-a', bot: true }],
     });
     const r = await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000);
-    expect(r).toEqual({ read: 3, left: 0, failed: [] });
-    expect(queries).toHaveLength(1);
-    expect([...queries[0].matchAll(/i(\d+): issue/g)].map(x => Number(x[1]))).toEqual([5, 6, 1]);
+    expect(r).toEqual({ read: 3, alone: 1, left: 0, failed: [] });
+    // Card 6's batched answer explains nothing, so it is read again alone; that read marks it read, though it explains nothing either.
+    expect(queries.map(asked)).toEqual([[5, 6, 1], [6]]);
     expect(stored(m)).toEqual([
       { number: 2, event: 'assigned', actor: 'rev-b', assignee: 'dev-a', at: base },
       { number: 1, event: 'assigned', actor: 'rev-b', assignee: 'dev-a', at: at(base, 5) },
@@ -203,14 +212,71 @@ describe('the assignment history of cards the feed has no event for', () => {
 
     // Nothing left to read, though card 6 still has no event for dev-a: no query.
     await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000);
-    expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(2);
     // Card 6 changed after its read: read again.
     m.run("UPDATE assignment_read SET read_at='2026-05-31T00:00:00Z' WHERE number=6");
     await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000);
-    expect([...queries[1].matchAll(/i(\d+): issue/g)].map(x => Number(x[1]))).toEqual([6]);
+    expect(asked(queries[2])).toEqual([6]);
     // Without a roster, every open assigned card counts: card 3 is read too.
     await repairAssignments(m, gh, [REPO], [], Date.now() + 10_000);
-    expect([...queries[2].matchAll(/i(\d+): issue/g)].map(x => Number(x[1]))).toEqual([3]);
+    expect(asked(queries.at(-1)!)).toEqual([3]);
+    m.close();
+  });
+
+  it('does not take a batched answer that drops a card\'s newest events as its timeline: the card is read again alone', async () => {
+    const { m, card } = cards();
+    card(7, ['dev-a'], 'open', at(base, 40));
+    // Card 1's answer explains dev-a; nothing explains rev-c, but the pass doesn't ask about rev-c.
+    m.run('INSERT INTO thread_assignee VALUES (?,1,?)', REPO, 'rev-c');
+    const seven = [
+      { type: 'AssignedEvent', at: at(base, 1), actor: 'rev-b', assignee: 'dev-a' },
+      { type: 'UnassignedEvent', at: at(base, 2), actor: 'dev-a', assignee: 'dev-a' },
+      { type: 'AssignedEvent', at: at(base, 3), actor: 'rev-c', assignee: 'dev-a' },
+    ];
+    const { gh, queries } = timelines({ 7: seven, 1: [{ type: 'AssignedEvent', at: at(base, 5), actor: 'rev-b', assignee: 'dev-a' }], 5: 'gone' }, { 7: 2 });
+    const r = await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000);
+    expect(queries.map(asked)).toEqual([[5, 7, 1], [7]]);
+    expect(r).toEqual({ read: 3, alone: 1, left: 0, failed: [] });
+    // Who handed card 7 to dev-a last: the event the batched answer dropped.
+    expect(stored(m).filter(e => e.number === 7).at(-1)).toMatchObject({ event: 'assigned', actor: 'rev-c' });
+    expect(marked(m)).toEqual([1, 5, 7]);
+    m.close();
+  });
+
+  it('reads again, once, each card a batched read before this check left unexplained, and says the history is seeding meanwhile', async () => {
+    const { m, card } = cards();
+    card(8, ['dev-a'], 'open', at(base, 50));
+    // Earlier passes marked every card read, and the history done: 1 and 8 with nothing stored for dev-a, 5 with
+    // agent-a's unassignment last, 2 explained.
+    for (const n of [1, 2, 5, 8]) m.run('INSERT INTO assignment_read VALUES (?,?,?)', REPO, n, at(base, 100));
+    m.run(`INSERT INTO source (key, done, target) VALUES ('assignment-history', 1, '0')`);
+    const { gh, queries } = timelines({ 1: [{ type: 'AssignedEvent', at: at(base, 5), actor: 'rev-b', assignee: 'dev-a' }], 5: 'gone', 8: [] });
+    // A pass out of time before it reads anything still finds them.
+    await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() - 1);
+    expect(queries).toEqual([]);
+    expect(covered(m).problems).toContain('seeding: assignment-history (3 cards left)');
+    const r = await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000);
+    expect(queries.map(asked)).toEqual([[5, 8, 1], [8]]);
+    expect(r).toEqual({ read: 3, alone: 1, left: 0, failed: [] });
+    expect(covered(m).sources.find(s => s.key === 'assignment-history')).toMatchObject({ state: 'current' });
+    // Card 8 is still unexplained, and stays read until it changes.
+    await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000);
+    expect(queries).toHaveLength(2);
+    m.close();
+  });
+
+  it('reads at most its cap a pass in batches, then alone every card a batch left unexplained, and says how many cards are left', async () => {
+    const m = Mirror.writer(file());
+    const n = REPAIR_CAP + 5;
+    for (let i = 1; i <= n; i++) {
+      m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,0,'open','Card','rev-b',?,?,'u',?)`, REPO, i, i, base, base, m.next());
+      m.run('INSERT INTO thread_assignee VALUES (?,?,?)', REPO, i, 'dev-a');
+    }
+    const { gh, queries } = timelines(Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, []])));
+    const r = await repairAssignments(m, gh, [REPO], ['dev-a'], Date.now() + 10_000);
+    expect(queries.map(q => asked(q).length)).toEqual([...Array(REPAIR_CAP / REPAIR_BATCH).fill(REPAIR_BATCH), ...Array(REPAIR_CAP).fill(1)]);
+    expect(r).toMatchObject({ read: REPAIR_CAP, alone: REPAIR_CAP, left: n - REPAIR_CAP });
+    expect(covered(m).problems).toContain(`seeding: assignment-history (${n - REPAIR_CAP} cards left)`);
     m.close();
   });
 
@@ -218,10 +284,10 @@ describe('the assignment history of cards the feed has no event for', () => {
     const { m } = cards();
     const { gh } = timelines({ 5: 'gone' });
     const first = await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000, { cap: 1 });
-    expect(first).toEqual({ read: 1, left: 1, failed: [] });
+    expect(first).toEqual({ read: 1, alone: 0, left: 1, failed: [] });
     expect(covered(m).problems).toContain('seeding: assignment-history (1 card left)');
     const second = await repairAssignments(m, gh, [REPO], ['agent-a', 'dev-a'], Date.now() + 10_000, { cap: 1 });
-    expect(second).toEqual({ read: 0, left: 1, failed: [`${REPO}#1: Something went wrong`] });
+    expect(second).toEqual({ read: 0, alone: 0, left: 1, failed: [`${REPO}#1: Something went wrong`] });
     expect(covered(m).problems).toContain(`failed: assignment-history (${REPO}#1: Something went wrong)`);
     m.close();
   });

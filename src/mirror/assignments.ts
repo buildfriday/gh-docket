@@ -119,26 +119,53 @@ export async function walkAssignments(m: Mirror, gh: GitHub, repo: string, deadl
   }
 }
 
-/** Timelines read per GraphQL query, and per pass: about one point of GraphQL quota a query. */
-export const REPAIR_BATCH = 50;
-export const REPAIR_CAP = 100;
+/**
+ * Timelines one GraphQL query reads, and cards a pass reads. A query costs one point of GraphQL quota up to 100
+ * timelines (one request per timeline, divided by 100, at least 1), so a pass costs 2 points for its batches and 1 for
+ * each card read again alone: 42 at most, only while cards are unexplained, and nothing once none is left.
+ */
+export const REPAIR_BATCH = 20;
+export const REPAIR_CAP = 40;
+
+/** Of assignee `a` on thread `t`: no stored event says who assigned them (none for that login, or its latest is an unassignment). */
+const UNEXPLAINED = `COALESCE((SELECT e.event FROM assignment_event e WHERE e.repo=t.repo AND e.number=t.number AND lower(e.assignee)=lower(a.login)
+  ORDER BY e.at DESC, e.event='assigned' DESC LIMIT 1), '') <> 'assigned'`;
+const whose = (logins: string[]) => logins.length ? `lower(a.login) IN (${logins.map(() => '?').join(',')})` : '1';
 
 /**
  * Open issues where one of `logins` (lowercase; every assignee when the list is empty) is assigned but no stored event
- * says who assigned them: the store has none for that login, or its latest is an unassignment. Newest change first.
- * A card whose timeline was read since it last changed is left out, since reading it again would find the same.
+ * says who assigned them. Newest change first. A card whose timeline was read since it last changed is left out, since
+ * reading it again would find the same.
  */
 export function needsHistory(m: Mirror, repos: string[], logins: string[]): Array<{ repo: string; number: number }> {
-  const whose = logins.length ? `lower(a.login) IN (${logins.map(() => '?').join(',')})` : '1';
   const rows = m.all<{ repo: string; number: number }>(`SELECT t.repo, t.number FROM thread t
       JOIN thread_assignee a ON a.repo=t.repo AND a.number=t.number
       LEFT JOIN assignment_read r ON r.repo=t.repo AND r.number=t.number
-    WHERE t.state='open' AND t.is_pr=0 AND (r.read_at IS NULL OR r.read_at < t.updated_at) AND ${whose}
-      AND COALESCE((SELECT e.event FROM assignment_event e WHERE e.repo=t.repo AND e.number=t.number AND lower(e.assignee)=lower(a.login)
-        ORDER BY e.at DESC, e.event='assigned' DESC LIMIT 1), '') <> 'assigned'
+    WHERE t.state='open' AND t.is_pr=0 AND (r.read_at IS NULL OR r.read_at < t.updated_at) AND ${whose(logins)} AND ${UNEXPLAINED}
     GROUP BY t.repo, t.number ORDER BY max(t.updated_at) DESC`, ...logins);
   const wanted = new Set(repos);
   return rows.filter(r => wanted.has(r.repo));
+}
+
+/** Whether one card still has an assignee among `logins` that no stored event explains: needsHistory's test, for one card. */
+function unexplained(m: Mirror, repo: string, number: number, logins: string[]): boolean {
+  return !!m.get(`SELECT 1 FROM thread t JOIN thread_assignee a ON a.repo=t.repo AND a.number=t.number
+    WHERE t.repo=? AND t.number=? AND ${whose(logins)} AND ${UNEXPLAINED} LIMIT 1`, repo, number, ...logins);
+}
+
+/**
+ * Before the check below, a card was marked read whatever a batched answer held, and some answers were shortened. Once
+ * per store, forget every read: needsHistory then picks again exactly the cards that still leave an assignee
+ * unexplained, and they are read under the check. Marked in `meta` in the same transaction, so it never runs twice; a
+ * card a lone read can't explain then stays read until it changes.
+ */
+const RECHECK = 'assignment-recheck';
+function recheckOnce(m: Mirror): void {
+  if (m.meta(RECHECK)) return;
+  m.tx(() => {
+    m.run('DELETE FROM assignment_read');
+    m.setMeta(RECHECK, now());
+  });
 }
 
 const ASSIGNEE = '{ __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login } }';
@@ -146,20 +173,49 @@ const TIMELINE = `timelineItems(itemTypes: [ASSIGNED_EVENT, UNASSIGNED_EVENT], l
   ... on AssignedEvent { createdAt actor { __typename login } assignee ${ASSIGNEE} }
   ... on UnassignedEvent { createdAt actor { __typename login } assignee ${ASSIGNEE} } } }`;
 
-export interface RepairResult { read: number; left: number; failed: string[] }
+export interface RepairResult { read: number; alone: number; left: number; failed: string[] }
+type Card = { repo: string; number: number };
+
+/** One query for the timelines of `cards`: each card's issue node and the error GitHub gave for it, if any. */
+async function readTimelines(gh: GitHub, cards: Card[]): Promise<Array<Card & { node: any; error: any }>> {
+  const byRepo = new Map<string, number[]>();
+  for (const c of cards) (byRepo.get(c.repo) ?? byRepo.set(c.repo, []).get(c.repo)!).push(c.number);
+  const repoList = [...byRepo];
+  const variables: Record<string, string> = {};
+  const blocks = repoList.map(([repo, numbers], r) => {
+    const [owner, name] = repo.split('/');
+    variables[`o${r}`] = owner; variables[`n${r}`] = name;
+    return `r${r}: repository(owner: $o${r}, name: $n${r}) { ${numbers.map(n => `i${n}: issue(number: ${n}) { ${TIMELINE} }`).join(' ')} }`;
+  });
+  const params = repoList.map((_, r) => `$o${r}: String!, $n${r}: String!`).join(', ');
+  const { data, errors } = await gh.graphql(`query(${params}) { ${blocks.join('\n')} }`, variables);
+  return repoList.flatMap(([repo, numbers], r) => numbers.map(number => ({
+    repo, number, node: data?.[`r${r}`]?.[`i${number}`],
+    error: errors.find(e => Array.isArray(e.path) && e.path[0] === `r${r}` && e.path[1] === `i${number}`),
+  })));
+}
 
 /**
  * Read the assignment history of cards the feed can't account for (see needsHistory): history from before the feed's
- * first pass, or a reassignment it missed. One GraphQL query reads up to REPAIR_BATCH timelines, the last 20
- * assignment events of each, and a pass reads at most REPAIR_CAP. A card is marked read in the transaction that
- * stores its events; a card GitHub no longer has (moved, deleted) is marked read too, as there is nothing to find.
- * `assignment-history` in `source` is done while no card is left, and coverage treats it as a seed.
+ * first pass, or a reassignment it missed. A pass reads up to REPAIR_CAP timelines, REPAIR_BATCH to a GraphQL query, the
+ * last 20 assignment events of each.
+ *
+ * GitHub can shorten a heavy query's timelines with no error: it returns some issues' oldest events only, and a
+ * `totalCount` shortened to match, so nothing in the answer tells. What does: after a batched answer is stored, every
+ * current assignee the pass cares about should have an assignment as their latest stored event (needsHistory's test).
+ * A card that passes is marked read. One that fails is read again alone in the same pass, time permitting, and that
+ * read marks it read whatever it holds, so a card nobody can explain isn't read forever.
+ * A shortened answer that happens to end on an assignment of the same person passes, though a later reassignment may be
+ * missing; small batches make that rarer, and the feed stores every assignment from its first pass on. A card GitHub no longer has (moved, deleted) is marked read too, as there is nothing to find. Each card's events and
+ * its mark are stored in one transaction. `assignment-history` in `source` is done while no card is left, and coverage
+ * treats it as a seed.
  */
 export async function repairAssignments(
   m: Mirror, gh: GitHub, repos: string[], logins: string[], deadline: number, options: { skip?: string | null; cap?: number } = {},
 ): Promise<RepairResult> {
+  recheckOnce(m);
   const wanted = needsHistory(m, repos, logins);
-  const result: RepairResult = { read: 0, left: wanted.length, failed: [] };
+  const result: RepairResult = { read: 0, alone: 0, left: wanted.length, failed: [] };
   const record = () => {
     m.run(`INSERT INTO source (key, cursor, target, done, last_attempt, last_success, rows, calls, last_error)
       VALUES ('assignment-history', NULL, ?, ?, ?, ?, ?, 1, ?)
@@ -169,51 +225,51 @@ export async function repairAssignments(
       options.skip ?? (result.failed.length ? result.failed.slice(0, 5).join(', ') : null));
   };
   if (options.skip) { record(); return result; }
-  const take = wanted.slice(0, options.cap ?? REPAIR_CAP);
-  for (let i = 0; i < take.length; i += REPAIR_BATCH) {
-    if (Date.now() >= deadline) break;
-    const chunk = take.slice(i, i + REPAIR_BATCH);
-    const byRepo = new Map<string, number[]>();
-    for (const c of chunk) (byRepo.get(c.repo) ?? byRepo.set(c.repo, []).get(c.repo)!).push(c.number);
-    const repoList = [...byRepo];
-    const variables: Record<string, string> = {};
-    const blocks = repoList.map(([repo, numbers], r) => {
-      const [owner, name] = repo.split('/');
-      variables[`o${r}`] = owner; variables[`n${r}`] = name;
-      return `r${r}: repository(owner: $o${r}, name: $n${r}) { ${numbers.map(n => `i${n}: issue(number: ${n}) { ${TIMELINE} }`).join(' ')} }`;
-    });
-    const params = repoList.map((_, r) => `$o${r}: String!, $n${r}: String!`).join(', ');
-    let answer: { data: any; errors: any[] };
-    try { answer = await gh.graphql(`query(${params}) { ${blocks.join('\n')} }`, variables); }
+  const markRead = (c: Card, at: string) =>
+    m.run('INSERT INTO assignment_read VALUES (?,?,?) ON CONFLICT(repo, number) DO UPDATE SET read_at=excluded.read_at', c.repo, c.number, at);
+  /** Read and store `cards`; those a batched answer leaves unexplained are returned, unmarked. */
+  const read = async (cards: Card[], trusted: boolean): Promise<Card[]> => {
+    let answers: Awaited<ReturnType<typeof readTimelines>>;
+    try { answers = await readTimelines(gh, cards); }
     catch (e) {
       if (e instanceof QuotaError) throw e;
       result.failed.push(`query: ${String((e as Error).message).slice(0, 120)}`);
-      continue;
+      return [];
     }
-    const { data, errors } = answer;
     const at = now();
-    repoList.forEach(([repo, numbers], r) => {
-      for (const n of numbers) {
-        const node = data?.[`r${r}`]?.[`i${n}`];
-        const err = errors.find(e => Array.isArray(e.path) && e.path[0] === `r${r}` && e.path[1] === `i${n}`);
-        if (!node) {
-          if (err?.type === 'NOT_FOUND') { m.run('INSERT INTO assignment_read VALUES (?,?,?) ON CONFLICT(repo, number) DO UPDATE SET read_at=excluded.read_at', repo, n, at); result.read++; }
-          else result.failed.push(`${repo}#${n}: ${String(err?.message ?? 'not returned').slice(0, 80)}`);
-          continue;
-        }
-        // A field error inside the timeline leaves it partial: store nothing and read it again next pass.
-        if (err) { result.failed.push(`${repo}#${n}: ${String(err.message ?? 'field error').slice(0, 80)}`); continue; }
-        m.tx(() => {
-          for (const e of node.timelineItems?.nodes ?? []) {
-            const event = e?.__typename === 'AssignedEvent' ? 'assigned' : e?.__typename === 'UnassignedEvent' ? 'unassigned' : null;
-            if (!event || !e.createdAt) continue;
-            storeAssignment(m, { repo, number: n, event, actor: actorLogin(e.actor), assignee: actorLogin(e.assignee) ?? '', at: e.createdAt, id: null });
-          }
-          m.run('INSERT INTO assignment_read VALUES (?,?,?) ON CONFLICT(repo, number) DO UPDATE SET read_at=excluded.read_at', repo, n, at);
-        });
-        result.read++;
+    const again: Card[] = [];
+    for (const { node, error, ...c } of answers) {
+      if (!node) {
+        if (error?.type === 'NOT_FOUND') { markRead(c, at); result.read++; }
+        else result.failed.push(`${c.repo}#${c.number}: ${String(error?.message ?? 'not returned').slice(0, 80)}`);
+        continue;
       }
-    });
+      // A field error inside the timeline leaves it partial: store nothing and read it again next pass.
+      if (error) { result.failed.push(`${c.repo}#${c.number}: ${String(error.message ?? 'field error').slice(0, 80)}`); continue; }
+      const marked = m.tx(() => {
+        for (const e of node.timelineItems?.nodes ?? []) {
+          const event = e?.__typename === 'AssignedEvent' ? 'assigned' : e?.__typename === 'UnassignedEvent' ? 'unassigned' : null;
+          if (!event || !e.createdAt) continue;
+          storeAssignment(m, { ...c, event, actor: actorLogin(e.actor), assignee: actorLogin(e.assignee) ?? '', at: e.createdAt, id: null });
+        }
+        if (!trusted && unexplained(m, c.repo, c.number, logins)) return false;
+        markRead(c, at);
+        return true;
+      });
+      if (marked) result.read++; else again.push(c);
+    }
+    return again;
+  };
+  const take = wanted.slice(0, options.cap ?? REPAIR_CAP);
+  const again: Card[] = [];
+  for (let i = 0; i < take.length; i += REPAIR_BATCH) {
+    if (Date.now() >= deadline) break;
+    again.push(...await read(take.slice(i, i + REPAIR_BATCH), false));
+  }
+  for (const c of again) {
+    if (Date.now() >= deadline) break;
+    await read([c], true);
+    result.alone++;
   }
   result.left = wanted.length - result.read;
   record();
