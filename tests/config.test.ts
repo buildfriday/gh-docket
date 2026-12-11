@@ -8,6 +8,12 @@ it('refuses a config key it does not read, at the top and under owed', () => {
   expect(resolveConfig({ freshnessMs: 60_000, owed: { mentionDays: 7 } }).freshnessMs).toBe(60_000);
   expect(() => resolveConfig({ freshnesMs: 60_000 } as never)).toThrow('Unknown gh-docket config key: freshnesMs');
   expect(() => resolveConfig({ owed: { mentionDay: 7 } } as never)).toThrow('Unknown gh-docket config key: owed.mentionDay');
+  // A misspelt gates key would let writes go out unchecked.
+  const writers = { 'agent-a': { env: 'X' } };
+  expect(() => resolveConfig({ write: { as: 'agent-a', writers, gate: [['node', 'g.mjs']] } } as never)).toThrow('Unknown gh-docket config key: write.gate');
+  expect(() => resolveConfig({ write: { as: 'agent-b', writers, gates: [] } } as never)).toThrow('write.as (agent-b) must name one of write.writers');
+  expect(() => resolveConfig({ write: { as: 'agent-a', writers, gates: ['node g.mjs'] } } as never)).toThrow('write.gates holds commands');
+  expect(resolveConfig({}).write).toBeNull();
 });
 
 const configured = process.env.GH_DOCKET_CONFIG;

@@ -126,7 +126,14 @@ export interface Item {
   probes?: string[];
   /** Set by gh-docket: when the oldest answer in `probes` was fetched, or null when one was never answered. */
   checkedAt?: string | null;
+  /**
+   * What a write verb acts on to settle this item: a comment (ack reacts to it, reply answers it), a review (reply
+   * answers it) or the thread itself (ack reacts to the issue; `id` is `repo#number`). Left out when no verb settles it,
+   * as for a review request, which wants a review.
+   */
+  target?: ItemTarget;
 }
+export interface ItemTarget { type: 'issue-comment' | 'review-comment' | 'review' | 'thread'; id: number | string }
 export type ItemDraft = Omit<Item, 'kind' | 'next' | 'section' | 'checkedAt'> & Partial<Pick<Item, 'kind' | 'next' | 'section'>>;
 
 /** `ok`: the HTTP statuses that answer the question (default 200). Any other is an error, not an answer. */

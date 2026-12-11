@@ -1,4 +1,4 @@
-import type { Assignment, Comment, Commit, ItemDraft, Kind, Probe, Pull, Query, Ref, Review, Thread } from './types.js';
+import type { Assignment, Comment, Commit, ItemDraft, ItemTarget, Kind, Probe, Pull, Query, Ref, Review, Thread } from './types.js';
 import { REPLY_HEADER } from './query.js';
 
 const DAY = 86_400_000;
@@ -136,7 +136,7 @@ function reviewRounds(q: Query, reactions: boolean): { items: ItemDraft[]; asked
       // A review rests on no reaction: without `probes`, it would rest on every one the card comments read.
       const item: ItemDraft = {
         repo: pr.repo, number: pr.number, eventId: r.id, title: pr.title, openedBy: r.author, openedAt: r.submittedAt,
-        url: r.url ?? pr.url, family: `review:${r.id}`, related: cards, claims, probes: [],
+        url: r.url ?? pr.url, family: `review:${r.id}`, related: cards, claims, probes: [], target: { type: 'review', id: r.id },
         why: `${r.author} ${r.state.toLowerCase().replace('_', ' ')}${openThreads}${said}`,
       };
       items.push(item);
@@ -159,7 +159,7 @@ function reviewRounds(q: Query, reactions: boolean): { items: ItemDraft[]; asked
         if (review) { review.claims!.push(`comment:${c.id}`); continue; }
         items.push({
           repo: pr.repo, number: pr.number, eventId: c.id, title: pr.title, openedBy: c.author, openedAt: c.createdAt, url: c.url,
-          family: `comment:${c.id}`, related: [card], probes: [reactionKey(c)],
+          family: `comment:${c.id}`, related: [card], probes: [reactionKey(c)], target: commentTarget(c),
           why: `${c.author} on ${card.repo.split('/')[1]}#${card.number}: ${firstLine(c.body)}`,
         });
       }
@@ -185,9 +185,11 @@ function closedAfter(t: { state: string; closedAt: string | null } | null | unde
   return t?.state === 'closed' && !!t.closedAt && Date.parse(c.createdAt) <= Date.parse(t.closedAt) + 10_000;
 }
 
-const reactionKey = (c: Comment) => `reactions:${c.kind}:${c.id}`;
-const reactionPath = (c: Comment) => `repos/${c.repo}/${c.kind === 'comment' ? 'issues' : 'pulls'}/comments/${c.id}/reactions?per_page=100`;
-const reactionProbe = (c: Comment): Probe => ({ key: reactionKey(c), path: reactionPath(c) });
+const reactionKey = (c: Pick<Comment, 'kind' | 'id'>) => `reactions:${c.kind}:${c.id}`;
+const reactionPath = (c: Pick<Comment, 'kind' | 'id' | 'repo'>) => `repos/${c.repo}/${c.kind === 'comment' ? 'issues' : 'pulls'}/comments/${c.id}/reactions?per_page=100`;
+/** The probe that answers whether we reacted to a comment; `ack` stores it too, so owed clears without a sync. */
+export const reactionProbe = (c: Pick<Comment, 'kind' | 'id' | 'repo'>): Probe => ({ key: reactionKey(c), path: reactionPath(c) });
+const commentTarget = (c: Comment): ItemTarget => ({ type: c.kind === 'comment' ? 'issue-comment' : 'review-comment', id: c.id });
 
 /** What we said where a comment can be answered, and the repos of those threads. */
 interface Conversation { said: Said[]; repos: string[] }
@@ -226,7 +228,7 @@ function openMentions(q: Query, reactions: boolean): Array<{ c: Comment; draft: 
     const t = q.thread(c.repo, c.number);
     const draft: ItemDraft = {
       repo: c.repo, number: c.number, eventId: c.id, title: t?.title ?? '', openedBy: c.author, openedAt: c.createdAt, url: c.url,
-      family: `comment:${c.id}`, why: `${c.author}: ${firstLine(c.body)}`, probes: [reactionKey(c)],
+      family: `comment:${c.id}`, why: `${c.author}: ${firstLine(c.body)}`, probes: [reactionKey(c)], target: commentTarget(c),
     };
     out.push({ c, draft });
   }
@@ -313,7 +315,7 @@ function replyTo(body: string): string | null {
 
 /** Our reaction on the issue itself: the probe that answers whether we acknowledged a card handed to us. */
 const issueReactionKey = (t: Ref) => `reactions:issue:${t.repo}#${t.number}`;
-const issueReactionProbe = (t: Ref): Probe => ({
+export const issueReactionProbe = (t: Ref): Probe => ({
   key: issueReactionKey(t), path: `repos/${t.repo}/issues/${t.number}/reactions?per_page=100`, fields: ['content', 'user', 'created_at'],
 });
 
@@ -412,11 +414,12 @@ function onOurCards(q: Query, reactions: boolean): { items: ItemDraft[]; probes:
     const live: ItemDraft[] = [];
     const wordItem: ItemDraft | null = word && word.createdAt >= since ? {
       ...card, eventId: word.id, openedBy: word.author, openedAt: word.createdAt, url: word.url,
-      family: `comment:${word.id}`, probes: [reactionKey(word)], claims: [queue], why: wordWhy,
+      family: `comment:${word.id}`, probes: [reactionKey(word)], claims: [queue], why: wordWhy, target: commentTarget(word),
     } : null;
     const handItem: ItemDraft | null = hand && hand.at >= since ? {
       ...card, eventId: hand.at, openedBy: hand.actor, openedAt: hand.at, url: t.url, next: 'pick it up',
       family: `assignment:${t.repo}#${t.number}`, probes: [issueReactionKey(t)], claims: [queue], why: handWhy,
+      target: { type: 'thread', id: `${t.repo}#${t.number}` },
     } : null;
     // One item per card: the newer trigger claims the other. If a pack takes the newer one's comment (settling it),
     // that claim goes with it and the older trigger stands on its own.

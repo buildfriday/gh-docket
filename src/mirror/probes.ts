@@ -36,6 +36,18 @@ export function keep(data: unknown, fields: string[]): unknown {
   return Object.fromEntries(fields.filter(f => f in data).map(f => [f, (data as Record<string, unknown>)[f]]));
 }
 
+/** Store one probe's answer, keeping the first successful answer beside the latest. */
+export function storeProbeAnswer(m: Mirror, probe: Probe, answer: { status: number; data: unknown; etag: string | null }, at: string): void {
+  const kept = probe.fields ? keep(answer.data, probe.fields) : answer.data;
+  const data = kept === null || kept === undefined ? null : JSON.stringify(kept);
+  m.run(`INSERT INTO probe (key,path,status,data,etag,first_status,first_data,first_at,fetched_at,error) VALUES (?,?,?,?,?,?,?,?,?,NULL)
+    ON CONFLICT(key) DO UPDATE SET path=excluded.path, status=excluded.status, data=excluded.data, etag=excluded.etag,
+    fetched_at=excluded.fetched_at, error=NULL,
+    first_status=COALESCE(probe.first_status, excluded.first_status), first_data=COALESCE(probe.first_data, excluded.first_data),
+    first_at=COALESCE(probe.first_at, excluded.first_at)`,
+    probe.key, probe.path, answer.status, data, answer.etag, answer.status, data, at, at);
+}
+
 /**
  * Fetch declared probes: conditional on the stored ETag, so an unchanged answer is a free 304.
  * Only GETs under the mirrored org are allowed. The first successful answer is kept beside the latest,
@@ -83,14 +95,7 @@ export async function runProbes(
         out.errors++;
         return;
       }
-      const kept = probe.fields ? keep(r.data, probe.fields) : r.data;
-      const data = kept === null || kept === undefined ? null : JSON.stringify(kept);
-      m.run(`INSERT INTO probe (key,path,status,data,etag,first_status,first_data,first_at,fetched_at,error) VALUES (?,?,?,?,?,?,?,?,?,NULL)
-        ON CONFLICT(key) DO UPDATE SET path=excluded.path, status=excluded.status, data=excluded.data, etag=excluded.etag,
-        fetched_at=excluded.fetched_at, error=NULL,
-        first_status=COALESCE(probe.first_status, excluded.first_status), first_data=COALESCE(probe.first_data, excluded.first_data),
-        first_at=COALESCE(probe.first_at, excluded.first_at)`,
-        probe.key, probe.path, r.status, data, r.etag, r.status, data, at, at);
+      storeProbeAnswer(m, probe, r, at);
       out.fetched++;
     } catch (e) {
       if (e instanceof QuotaError) throw e;

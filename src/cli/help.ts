@@ -144,6 +144,54 @@ export const COMMANDS: CommandHelp[] = [
     example: 'gh-docket list --status "in review" --assignee none',
   },
   {
+    name: 'ack', usage: 'gh-docket ack TARGET [--as LOGIN] [--dry-run] [--repo R] [--who LOGIN]',
+    about: 'Settle an ask with a +1 reaction, as the writer (opt-in: the write block in config, docs/writes.md). TARGET is an owed item id '
+      + '(owed --json), a comment id, or a conversation or review comment URL; an owed item about a card handed to you reacts on the card. '
+      + 'The reaction is read back, and the answer owed reads is stored, so the item leaves owed with no sync. Prints one JSON object.',
+    flags: [
+      ['--as LOGIN', 'write as this configured writer instead of write.as'],
+      ['--dry-run', 'run every check and gate, send nothing (exit 2)'],
+      ['--repo R', 'the repo of a comment id the mirror lacks, REPO or OWNER/REPO'],
+      ['--who LOGIN', 'whose owed list an item id comes from (default owed.who)'],
+    ],
+    exit: '0 verified, or already there · 1 an error, GitHub refused, or the target can\'t be found'
+      + ' · 2 refused before anything was sent: writes not configured, the token isn\'t the writer\'s, a gate, --dry-run, or a target ack can\'t settle (a review: reply)'
+      + ' · 4 sent but not verified: look before running it again (running it again sends nothing if the reaction is there)',
+    example: 'gh-docket ack https://github.com/acme/widgets/issues/7#issuecomment-1234',
+  },
+  {
+    name: 'reply', usage: 'gh-docket reply TARGET --body FILE|- [--as LOGIN] [--dry-run] [--repo R] [--who LOGIN]',
+    about: 'Answer a comment or a review where it was made, as the writer (opt-in). TARGET is an owed item id, a comment id, or a comment or '
+      + 'review URL. In a conversation the comment opens with the header GitHub writes for a reply, naming whom it answers; on a review '
+      + 'comment it is a reply in that review thread. Running it again posts nothing while our latest comment there is the same text. Prints one JSON object.',
+    flags: [
+      ['--body FILE|-', 'the text, from a file or stdin (-); never an argument'],
+      ['--as LOGIN', 'write as this configured writer instead of write.as'],
+      ['--dry-run', 'run every check and gate, send nothing (exit 2)'],
+      ['--repo R', 'the repo of a comment id the mirror lacks, REPO or OWNER/REPO'],
+      ['--who LOGIN', 'whose owed list an item id comes from (default owed.who)'],
+    ],
+    exit: '0 verified, or already there · 1 an error, GitHub refused, or the target can\'t be found'
+      + ' · 2 refused before anything was sent: writes not configured, the token isn\'t the writer\'s, a gate, --dry-run, or a card (use post)'
+      + ' · 4 sent but not verified: look before running it again (the output names the comment or the body\'s hash)',
+    example: 'gh-docket reply 1234 --body answer.md',
+  },
+  {
+    name: 'post', usage: 'gh-docket post TARGET --body FILE|- [--as LOGIN] [--dry-run]',
+    about: 'A new comment on a card or PR, as the writer (opt-in). TARGET is a card as card takes it. The comment is read back and stored '
+      + 'from the reader\'s read, so card shows it at once. Running it again posts nothing while our latest comment there is the same text. '
+      + 'Prints one JSON object.',
+    flags: [
+      ['--body FILE|-', 'the text, from a file or stdin (-); never an argument'],
+      ['--as LOGIN', 'write as this configured writer instead of write.as'],
+      ['--dry-run', 'run every check and gate, send nothing (exit 2)'],
+    ],
+    exit: '0 verified, or already there · 1 an error, or GitHub refused'
+      + ' · 2 refused before anything was sent: writes not configured, the token isn\'t the writer\'s, a gate, or --dry-run'
+      + ' · 4 sent but not verified: look before running it again (the output names the comment or the body\'s hash)',
+    example: 'gh-docket post widgets#42 --body note.md',
+  },
+  {
     name: 'search', usage: 'gh-docket search TEXT [--repo R] [--limit N] [--json]',
     about: 'Full-text search over titles, bodies, comments, review comments and reviews, best match first. '
       + '"Quoted phrases", AND/OR/NOT, parentheses and a trailing * keep their FTS5 meaning; other punctuation is text. '
@@ -221,6 +269,9 @@ const TASKS: Array<[want: string, command: string]> = [
   ['A comment\'s text, exactly as written', 'comment ID|URL'],
   ['Threads matching some words', 'search TEXT'],
   ['One thread as JSON, for scripts', 'issue N [--comments] [--since TOKEN]'],
+  ['Settle an ask with a +1 reaction', 'ack ITEM|COMMENT'],
+  ['Answer a comment where it was made', 'reply ITEM|COMMENT --body FILE'],
+  ['A new comment on a card or PR', 'post N --body FILE'],
   ['How current the mirror is', 'status'],
   ['Bring the mirror up to date', 'sync'],
   ['Read history before the first sync', 'backfill'],
@@ -236,10 +287,10 @@ export function rootHelp(name = 'gh-docket'): string {
     `${'What you want'.padEnd(width)}Command`,
     ...TASKS.map(([want, command]) => `${want.padEnd(width)}${name} ${command}`),
     '',
-    'N is a number, #N, REPO#N, OWNER/REPO#N or a GitHub URL. A read prints the TOKEN for --since.',
+    'N: a number, #N, REPO#N, OWNER/REPO#N or a URL. ITEM: an id from owed --json. COMMENT: id or URL.',
+    'Reads sync first when the mirror is over 5 minutes old, and print a TOKEN for --since.',
     'Not in the mirror, so use gh: diffs, CI runs and checks, file contents.',
-    `Reads sync first when the mirror is over 5 minutes old. \`${name} CMD --help\` shows one command.`,
-    'Config: $GH_DOCKET_CONFIG, else ~/.config/gh-docket/config.json (README.md lists the keys).',
+    `\`${name} CMD --help\` shows one command. Config: $GH_DOCKET_CONFIG; writes need its write block.`,
     'Exit codes: 0 current and complete · 2 answered, but stale or incomplete (it says what) · 1 error',
   ].join('\n');
 }

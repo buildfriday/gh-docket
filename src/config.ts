@@ -5,6 +5,12 @@ import path from 'node:path';
 /** Where the GitHub token comes from. Never argv: a file (optionally a JSON field), an env var, or a command. */
 export interface TokenSource { file?: string; field?: string; env?: string; command?: string[] }
 
+/**
+ * The opt-in write verbs (ack, reply, post): off while null. `as` is the default writer, `writers` each writer's token
+ * source by login, `gates` the commands every write runs before and after (docs/writes.md).
+ */
+export interface WriteConfig { as: string; writers: Record<string, TokenSource>; gates: string[][] }
+
 export interface Config {
   /** The mirror database. */
   store: string;
@@ -39,6 +45,7 @@ export interface Config {
   maxProbes: number;
   /** External command for the local join: receives card keys as JSON on stdin, returns JSON keyed by card. */
   localJoin: string[] | null;
+  write: WriteConfig | null;
   owed: {
     who: string | null;
     /** Our own agents, by the person they act for: { person: [agentLogin] }. A pack adapter may add to it. */
@@ -71,7 +78,7 @@ function defaults(storeDir: string): Config {
     org: '', repos: 'all', exclude: [], reader: '', token: { env: 'GH_DOCKET_TOKEN' },
     apiFloor: 2000, backfillReserve: 1500, freshnessMs: 5 * 60_000, syncOnReadMs: 20_000, teamSyncMs: 60_000, project: null,
     usageLog: path.join(storeDir, 'usage.jsonl'),
-    seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null,
+    seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null, write: null,
     owed: {
       who: null, agents: {}, bots: [], mentionDays: 30, reviewDays: 90,
       fyiPatterns: [], notReplyPatterns: [], branchNames: [], packs: [], settings: {},
@@ -93,9 +100,17 @@ export function resolveConfig(
   const storeDir = raw.store ? path.dirname(raw.store) : base;
   const d = defaults(storeDir);
   const unknownOwed = Object.keys(raw.owed ?? {}).filter(k => !(k in d.owed)).map(k => `owed.${k}`);
-  const unknown = [...Object.keys(raw).filter(k => !(k in d)), ...unknownOwed];
+  const writeKeys = ['as', 'writers', 'gates'];
+  const unknownWrite = raw.write ? Object.keys(raw.write).filter(k => !writeKeys.includes(k)).map(k => `write.${k}`) : [];
+  const unknown = [...Object.keys(raw).filter(k => !(k in d)), ...unknownOwed, ...unknownWrite];
   if (unknown.length) throw new Error(`Unknown gh-docket config key${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`);
-  return { ...d, ...raw, owed: { ...d.owed, ...(raw.owed ?? {}) } } as Config;
+  const write: WriteConfig | null = raw.write
+    ? { as: raw.write.as ?? '', writers: raw.write.writers ?? {}, gates: raw.write.gates ?? [] } : null;
+  if (write && !(write.as in write.writers)) throw new Error(`write.as (${write.as || 'empty'}) must name one of write.writers`);
+  if (write && !write.gates.every(g => Array.isArray(g) && g.length > 0 && g.every(a => typeof a === 'string'))) {
+    throw new Error('write.gates holds commands, each an array of strings with the executable first');
+  }
+  return { ...d, ...raw, write, owed: { ...d.owed, ...(raw.owed ?? {}) } } as Config;
 }
 
 export function configPath(): string { return process.env.GH_DOCKET_CONFIG || DEFAULT_CONFIG_PATH; }

@@ -21,7 +21,7 @@ export function printSync(run: Run, r: SyncReport): void {
 
 async function dispatch(config: Config, args: string[], run: Run): Promise<number> {
   const [cmd, ...rest] = args;
-  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team', 'full', 'prs', 'issues']);
+  const f = parseFlags(rest, ['json', 'backfill', 'loop', 'comments', 'refresh', 'force', 'no-sync', 'all', 'team', 'full', 'prs', 'issues', 'dry-run']);
   switch (cmd) {
     case 'status': return status(config, run, f.flags.has('json'));
     case 'sync': {
@@ -76,6 +76,20 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
         state: flag(f, 'state'), repo: flag(f, 'repo'), prs: f.flags.has('prs'), issues: f.flags.has('issues'),
         json: f.flags.has('json'), noSync: f.flags.has('no-sync'),
       });
+    }
+    case 'ack': {
+      const { ack } = await import('./cli/ack.js');
+      return ack(config, run, { target: f.positional[0], as: flag(f, 'as'), dryRun: f.flags.has('dry-run'), repo: flag(f, 'repo'), who: flag(f, 'who') });
+    }
+    case 'reply': {
+      const { reply } = await import('./cli/reply.js');
+      return reply(config, run, {
+        target: f.positional[0], body: flag(f, 'body'), as: flag(f, 'as'), dryRun: f.flags.has('dry-run'), repo: flag(f, 'repo'), who: flag(f, 'who'),
+      });
+    }
+    case 'post': {
+      const { post } = await import('./cli/post.js');
+      return post(config, run, { target: f.positional[0], body: flag(f, 'body'), as: flag(f, 'as'), dryRun: f.flags.has('dry-run') });
     }
     case 'search': {
       const { search } = await import('./cli/search.js');
