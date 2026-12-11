@@ -112,7 +112,7 @@ export function checkedAt(m: Mirror, keys: string[]): string | null {
 export function queryFor(m: Mirror, config: Config, loaded: Loaded, who: string, now = Date.now(), memo?: Map<string, unknown>) {
   const { mentionDays, reviewDays, fyiPatterns, notReplyPatterns, branchNames } = config.owed;
   return makeQuery(m, {
-    who, us: usFor(who, loaded.agents), bots: loaded.bots, now, memo, defaultRepo: config.defaultRepo?.toLowerCase() ?? null,
+    who, us: usFor(who, loaded.agents), bots: loaded.bots, now, memo, replyReaders: loaded.replyReaders, defaultRepo: config.defaultRepo?.toLowerCase() ?? null,
     settings: { ...config.owed.settings, mentionDays, reviewDays, fyiPatterns, notReplyPatterns, branchNames },
   });
 }

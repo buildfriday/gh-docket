@@ -1,6 +1,6 @@
 import type { Mirror } from '../mirror/store.js';
 import { readProbe } from '../mirror/probes.js';
-import type { Assignment, Comment, Commit, Pull, Query, Ref, Review, ReviewThread, Thread } from './types.js';
+import type { Assignment, Comment, Commit, Pull, Query, Ref, ReplyReader, ReplyReference, Review, ReviewThread, Thread } from './types.js';
 
 const SEP = String.fromCharCode(31);
 const THREAD_COLS = `t.repo, t.number, t.is_pr, t.state, t.state_reason, t.title, t.body, t.author,
@@ -32,20 +32,19 @@ const toComment = (kind: Comment['kind'], r: any): Comment => ({
   ...(kind === 'review_comment' ? { reviewId: r.review_id, inReplyTo: r.in_reply_to, path: r.path } : {}),
 });
 
-/**
- * GitHub's reply header, when a comment opens with one: `<sub>↳ In reply to [@LOGIN](URL)</sub>`. Group 1 is the
- * link text: `@LOGIN` (a bot's carries `[bot]`), or a label such as "the review".
- */
-export const REPLY_HEADER = /^\s*<sub>↳ In reply to \[([^\n]*?)\]\([^)\s]*\)<\/sub>/;
+/** The quoted permalink written by the reply command. Ordinary quoted prose carries no parent ID. */
+const quotedLink: ReplyReader = text => {
+  const match = /^> \[(?:@([\w-]+(?:\[bot\])?)|original comment)\]\((https:\/\/[^\s)]+)\)[ \t]*(?:\r?\n|$)/.exec(text);
+  return match ? { author: match[1] ?? null, url: match[2], body: text.slice(match[0].length) } : null;
+};
 
 /**
- * The logins a text addresses with @. Quoted lines, code, the reply header (it names whom the comment answers) and a
+ * The logins a text addresses with @. Quoted lines, code and a
  * possessive (`@x's review` talks about x) are references, not addresses, so they are skipped.
  */
 export function mentionsIn(text: string | null | undefined): string[] {
   if (!text) return [];
   const live = text
-    .replace(REPLY_HEADER, '')
     .replace(/```[\s\S]*?```/g, '')
     .replace(/`[^`\n]*`/g, '')
     .split('\n').filter(line => !/^\s*>/.test(line)).join('\n');
@@ -55,6 +54,7 @@ export function mentionsIn(text: string | null | undefined): string[] {
 }
 
 export interface QueryOptions {
+  replyReaders?: ReplyReader[];
   who: string; us: Set<string>; bots: string[]; settings: Record<string, unknown>; now?: number; defaultRepo?: string | null;
   /** Reads memoized here don't depend on who is asking, so one map can serve several people inside one snapshot. */
   memo?: Map<string, unknown>;
@@ -63,6 +63,21 @@ export interface QueryOptions {
 /** The read-only query object handed to kinds. Everything is a local read over the mirror. */
 export function makeQuery(m: Mirror, options: QueryOptions): Query {
   const bots = new Set(options.bots.map(b => b.toLowerCase()));
+  const replyReaders = [quotedLink, ...(options.replyReaders ?? [])];
+  const replyReference = (text: string, thread: Ref): ReplyReference | null => {
+    for (const read of replyReaders) {
+      const ref = read(text);
+      if (!ref) continue;
+      const base = `https://github.com/${thread.repo}/issues/${thread.number}`;
+      if (!URL.canParse(ref.url, base)) continue;
+      const link = new URL(ref.url, base);
+      const target = /^\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)\/?$/i.exec(link.pathname);
+      if (link.origin === 'https://github.com' && target?.[1].toLowerCase() === thread.repo.toLowerCase()
+          && Number(target[2]) === thread.number && /^#(?:issuecomment-|pullrequestreview-|discussion_r)[1-9]\d*$/.test(link.hash))
+        return { ...ref, url: link.href };
+    }
+    return null;
+  };
   // One computation reads one snapshot, so per-thread reads are memoized for the Query's lifetime.
   const memo = options.memo ?? new Map<string, unknown>();
   // Memoized reads are shared by every kind, and by every person on a team: frozen, so a kind that sorts one in
@@ -228,7 +243,8 @@ export function makeQuery(m: Mirror, options: QueryOptions): Query {
       if (!/^\s*(select|with)\b/i.test(text) || /;\s*\S/.test(text)) throw new Error('Query.sql is read-only: one SELECT');
       return m.all(text, ...params);
     },
-    mentions: mentionsIn,
+    replyReference,
+    mentions: (text, thread) => mentionsIn(text && thread ? replyReference(text, thread)?.body ?? text : text),
   };
   return q;
 }

@@ -1,5 +1,4 @@
 import type { Assignment, Comment, Commit, ItemDraft, ItemTarget, Kind, Probe, Pull, Query, Ref, Review, Thread } from './types.js';
-import { REPLY_HEADER } from './query.js';
 
 const DAY = 86_400_000;
 
@@ -89,8 +88,8 @@ export function isFyi(q: Query, body: string): boolean {
   const patterns = ((q.settings as { fyiPatterns?: string[] }).fyiPatterns ?? []);
   return patterns.some(p => new RegExp(p, 'im').test(body));
 }
-const firstLine = (s: string, n = 90) =>
-  s.replace(REPLY_HEADER, '').replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim().slice(0, n);
+const firstLine = (q: Query, thread: Ref, text: string) =>
+  (q.replyReference(text, thread)?.body ?? text).replace(/<!--[\s\S]*?-->/g, '').replace(/\s+/g, ' ').trim().slice(0, 90);
 
 /** An item dated before `reviewDays` (default 90) is listed in the backlog with its date: still true, but not this morning's work. */
 export function reviewWindow(q: Query): (d: ItemDraft) => ItemDraft {
@@ -132,7 +131,7 @@ function reviewRounds(q: Query, reactions: boolean): { items: ItemDraft[]; asked
       // Its inline comments are this review: one that names us is answered with it, not listed again as a mention.
       const claims = q.reviewComments(pr.repo, pr.number).filter(c => c.reviewId === r.id).map(c => `comment:${c.id}`);
       const openThreads = open ? `, ${open} open thread${open > 1 ? 's' : ''}` : '';
-      const said = r.body.trim() ? `: ${firstLine(r.body)}` : '';
+      const said = r.body.trim() ? `: ${firstLine(q, pr, r.body)}` : '';
       // A review rests on no reaction: without `probes`, it would rest on every one the card comments read.
       const item: ItemDraft = {
         repo: pr.repo, number: pr.number, eventId: r.id, title: pr.title, openedBy: r.author, openedAt: r.submittedAt,
@@ -149,7 +148,7 @@ function reviewRounds(q: Query, reactions: boolean): { items: ItemDraft[]; asked
       const said = [...prSaid, ...ourWords(q, [card])];
       for (const c of q.comments(card.repo, card.number)) {
         if (q.isUs(c.author) || q.isBot(c.author) || c.createdAt < pr.createdAt) continue;
-        if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
+        if (!q.mentions(c.body, c).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
         if (committedAfter(q, commits, c.createdAt)) continue;
         // As for a mention: the card closing after it, our answer or our reaction settles it.
         if (weSettled(q, c, () => ({ said, repos }), reactions ? {} : undefined)) continue;
@@ -160,7 +159,7 @@ function reviewRounds(q: Query, reactions: boolean): { items: ItemDraft[]; asked
         items.push({
           repo: pr.repo, number: pr.number, eventId: c.id, title: pr.title, openedBy: c.author, openedAt: c.createdAt, url: c.url,
           family: `comment:${c.id}`, related: [card], probes: [reactionKey(c)], target: commentTarget(c),
-          why: `${c.author} on ${card.repo.split('/')[1]}#${card.number}: ${firstLine(c.body)}`,
+          why: `${c.author} on ${card.repo.split('/')[1]}#${card.number}: ${firstLine(q, c, c.body)}`,
         });
       }
     }
@@ -221,14 +220,14 @@ function openMentions(q: Query, reactions: boolean): Array<{ c: Comment; draft: 
   const conversations = new Map<string, Conversation>();
   for (const c of q.commentsSince(since, { mentioning: true })) {
     if (q.isUs(c.author) || q.isBot(c.author)) continue;
-    if (!q.mentions(c.body).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
+    if (!q.mentions(c.body, c).some(l => q.us.has(l)) || isFyi(q, c.body)) continue;
     const key = `${c.repo}#${c.number}`;
     const conversation = () => conversations.get(key) ?? conversations.set(key, conversationOf(q, c.repo, c.number)).get(key)!;
     if (weSettled(q, c, conversation, reactions ? {} : undefined)) continue;
     const t = q.thread(c.repo, c.number);
     const draft: ItemDraft = {
       repo: c.repo, number: c.number, eventId: c.id, title: t?.title ?? '', openedBy: c.author, openedAt: c.createdAt, url: c.url,
-      family: `comment:${c.id}`, why: `${c.author}: ${firstLine(c.body)}`, probes: [reactionKey(c)], target: commentTarget(c),
+      family: `comment:${c.id}`, why: `${c.author}: ${firstLine(q, c, c.body)}`, probes: [reactionKey(c)], target: commentTarget(c),
     };
     out.push({ c, draft });
   }
@@ -307,12 +306,6 @@ export const reviewRequested: Kind = {
   },
 };
 
-/** The login a comment's reply header names: null without a header, or for one labelled "the review" and the like. */
-function replyTo(body: string): string | null {
-  const text = REPLY_HEADER.exec(body)?.[1] ?? '';
-  return /^@([A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)$/.exec(text)?.[1] ?? null;
-}
-
 /** Our reaction on the issue itself: the probe that answers whether we acknowledged a card handed to us. */
 const issueReactionKey = (t: Ref) => `reactions:issue:${t.repo}#${t.number}`;
 export const issueReactionProbe = (t: Ref): Probe => ({
@@ -363,9 +356,9 @@ function lastWord(q: Query, t: Thread): Comment | null {
   let c: Comment | undefined;
   for (let i = comments.length - 1; i >= 0 && !c; i--) if (!q.isBot(comments[i].author)) c = comments[i];
   if (!c || q.isUs(c.author) || isFyi(q, c.body)) return null;
-  const addressed = q.mentions(c.body);
+  const addressed = q.mentions(c.body, c);
   if (addressed.length && !addressed.some(l => q.us.has(l))) return null;
-  const to = replyTo(c.body);
+  const to = q.replyReference(c.body, c)?.author;
   if (to && !q.isUs(to)) return null;
   return c;
 }
@@ -408,7 +401,7 @@ function onOurCards(q: Query, reactions: boolean): { items: ItemDraft[]; probes:
       else if (reactedAfter(q, t, hand.at)) hand = null;
     }
 
-    const wordWhy = word ? `${word.author}: ${firstLine(word.body)}` : '';
+    const wordWhy = word ? `${word.author}: ${firstLine(q, word, word.body)}` : '';
     const handWhy = hand ? `${hand.actor ?? 'someone'} assigned it to ${hand.assignee}` : '';
     const queue = `assigned:${t.repo}#${t.number}`;
     const live: ItemDraft[] = [];

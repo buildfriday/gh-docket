@@ -56,7 +56,7 @@ The text of a comment comes from `--body FILE`, or from stdin with `--body -`. I
 - An owed item's id resolves to its `target` (`docs/packs.md`): a comment, a review, or the card itself. `reply` answers a comment or a review and refuses a card (use `post`). `ack` reacts to a comment, or for a card handed to you, to the card; it refuses a review, which takes no reaction (use `reply`). An item with no target, such as a requested review, is refused by both: it wants a review.
 - A card handed to you is settled by a 👍 newer than the hand-over. GitHub keeps one reaction of a kind per account, so if ours predates it, `ack` refuses and says to reply instead.
 
-**Replies.** In a conversation, the comment opens with the header GitHub writes when you reply from its UI, `<sub>↳ In reply to [@LOGIN](URL)</sub>` and a blank line, naming the author of the comment or review and linking it. A reply to a review comment is posted in that review thread instead (under the thread's first comment, as GitHub's own replies are), and needs no header. A body that already opens with a header is refused.
+**Replies.** On an issue or in a PR conversation, gh-docket adds a comment with a quoted Markdown permalink (`> [@LOGIN](URL)`), a blank line and your text. The link points to the specific comment or review you answered. A reply to an inline review comment uses GitHub's review-thread endpoint and sends your text directly.
 
 ## Gates
 

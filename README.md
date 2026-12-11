@@ -38,7 +38,7 @@ The collector and every read use a client that sends GET requests and GraphQL qu
 | `gh-docket search TEXT` | Full-text search over threads, comments and reviews. |
 | `gh-docket sql QUERY` | One read-only `SELECT` against the mirror. |
 | `gh-docket ack ITEM\|COMMENT` | Opt-in: a 👍 that settles an ask, then `owed` drops it with no sync. |
-| `gh-docket reply ITEM\|COMMENT --body FILE` | Opt-in: answer a comment or review where it was made, under GitHub's reply header. |
+| `gh-docket reply ITEM\|COMMENT --body FILE` | Opt-in: answer a conversation comment with a link to its source, or reply inside a review thread. |
 | `gh-docket post N --body FILE` | Opt-in: a new comment on a card or PR. Running it again posts nothing. |
 | `gh-docket sync` / `gh-docket backfill` | Keep the mirror current / walk older history. |
 | `gh-docket status` / `gh-docket stats` | Every source's freshness and errors / what commands cost. |

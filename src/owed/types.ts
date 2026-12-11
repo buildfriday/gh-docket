@@ -33,6 +33,9 @@ export interface ProbeResult {
   firstStatus: number | null; firstData: any; firstAt: string | null; fetchedAt: string | null; error: string | null;
 }
 export interface Ref { repo: string; number: number }
+/** A linked attribution at the start of a comment. body is the text following it. */
+export interface ReplyReference { url: string; author: string | null; body: string }
+export type ReplyReader = (text: string) => ReplyReference | null;
 /** Someone assigned or unassigned someone on a thread. `actor` did it; null when GitHub names no one (a deleted account). */
 export interface Assignment { event: 'assigned' | 'unassigned'; actor: string | null; assignee: string; at: string }
 
@@ -95,10 +98,11 @@ export interface Query {
   /** Read-only SQL for the question nobody planned. */
   sql(text: string, ...params: Array<string | number | null>): Array<Record<string, unknown>>;
   /**
-   * The logins a text addresses with @, lowercased. It skips references: quoted lines, code, GitHub's reply header
-   * (`<sub>↳ In reply to [@x](…)</sub>` opening the text) and possessives (`@x's review`).
+   * Logins addressed with @, lowercased. Skips quotes, code and possessives. Pass the thread to recognize a
+   * linked attribution on that issue or PR.
    */
-  mentions(text: string | null | undefined): string[];
+  mentions(text: string | null | undefined, thread?: Ref): string[];
+  replyReference(text: string, thread: Ref): ReplyReference | null;
 }
 
 /**
@@ -160,6 +164,8 @@ export interface Kind {
 export interface SeedQuery { name: string; repo?: string; state?: 'open' | 'closed' | 'all'; labels?: string; assignee?: string }
 export interface Pack {
   name: string;
+  /** Read a team's reply attribution. The query checks that its permalink belongs to the current thread. */
+  readReply?: ReplyReader;
   kinds?: Kind[];
   /** Thread lists the mirror should hold before full backfill (closed cards a kind reads). */
   seeds?: SeedQuery[];

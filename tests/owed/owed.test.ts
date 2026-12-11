@@ -6,7 +6,7 @@ import { Mirror } from '../../src/mirror/store.js';
 import { loadConfig, resolveConfig } from '../../src/config.js';
 import { computeOwed, computeTeam, queryFor } from '../../src/owed/engine.js';
 import { genericKinds, reviewRound } from '../../src/owed/kinds.js';
-import type { Loaded } from '../../src/owed/load.js';
+import { loadPacks, type Loaded } from '../../src/owed/load.js';
 import { owed } from '../../src/cli/owed.js';
 import { makeRun } from '../../src/cli/common.js';
 
@@ -52,9 +52,9 @@ function react(m: Mirror, commentId: number, content: string, login: string) {
   m.run(`INSERT INTO probe (key, path, status, data, fetched_at) VALUES (?,?,200,?,?) ON CONFLICT(key) DO UPDATE SET data=excluded.data`,
     `reactions:comment:${commentId}`, `repos/${REPO}/issues/comments/${commentId}/reactions`, JSON.stringify([{ content, user: { login } }]), T(10));
 }
-/** GitHub's reply header, as it opens a comment that replies to another. */
+/** A quoted link to the original comment. */
 const replyHeader = (login: string, number: number, id: number) =>
-  `<sub>↳ In reply to [@${login}](https://github.com/${REPO}/issues/${number}#issuecomment-${id})</sub>`;
+  `> [@${login}](https://github.com/${REPO}/issues/${number}#issuecomment-${id})`;
 const owedIds = (m: Mirror) => computeOwed(m, loadConfig(), loaded, 'dev-a', NOW).owed.map(i => `${i.kind}:${i.number}:${i.eventId}`);
 
 describe('review round', () => {
@@ -445,7 +445,28 @@ describe('unanswered mention', () => {
 });
 
 describe('an address, not a reference', () => {
-  it("opens no mention for an @ in GitHub's reply header or a possessive, and still lists one addressed to us", () => {
+  it('uses a configured reply reader only for a permalink on the current thread', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'reply-reader-')); dirs.push(dir);
+    const file = path.join(dir, 'pack.mjs');
+    fs.writeFileSync(file, `export default { readReply(text) {
+      const [author, url, body] = text.split('|');
+      return url ? { author, url, body } : null;
+    } };`);
+    const cfg = resolveConfig({ ...loadConfig(), owed: { packs: [file] } });
+    const m = store();
+    try {
+      const q = queryFor(m, cfg, await loadPacks(cfg), 'dev-a', NOW);
+      const thread = { repo: REPO, number: 5 };
+      const text = 'rev-b|#issuecomment-31|Please check, @dev-a';
+      expect(q.replyReference(text, thread)).toEqual({ author: 'rev-b', url: `https://github.com/${REPO}/issues/5#issuecomment-31`, body: 'Please check, @dev-a' });
+      for (const url of [`https://github.com/${REPO}/issues/6#issuecomment-31`, 'https://example.org/#issuecomment-31']) {
+        expect(q.replyReference(text.replace('#issuecomment-31', url), thread)).toBeNull();
+      }
+      expect(q.replyReference('> Quoting the same sentence.', thread)).toBeNull();
+      expect(queryFor(m, cfg, loaded, 'dev-a', NOW).replyReference(text, thread)).toBeNull();
+    } finally { m.close(); }
+  });
+  it("opens no mention for a quoted attribution or a possessive, and still lists one addressed to us", () => {
     const m = store();
     issue(m, 110);
     comment(m, 110, 1101, 'rev-b', `${replyHeader('dev-a', 110, 1100)}\n\nWhich option do you want?`, T(3));
@@ -507,7 +528,7 @@ describe('on your card', () => {
     m.close();
   });
 
-  it("lists a reply to us under GitHub's header, with no @, as the last word on our card", () => {
+  it("lists a linked reply to us with no direct mention as the last word on our card", () => {
     const m = store();
     issue(m, 146, ['dev-a']);
     comment(m, 146, 1461, 'dev-a', 'The monthly totals are in the export now.', T(3));

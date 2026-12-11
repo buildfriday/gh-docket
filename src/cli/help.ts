@@ -162,7 +162,7 @@ export const COMMANDS: CommandHelp[] = [
   {
     name: 'reply', usage: 'gh-docket reply TARGET --body FILE|- [--as LOGIN] [--dry-run] [--repo R] [--who LOGIN]',
     about: 'Answer a comment or a review where it was made, as the writer (opt-in). TARGET is an owed item id, a comment id, or a comment or '
-      + 'review URL. In a conversation the comment opens with the header GitHub writes for a reply, naming whom it answers; on a review '
+      + 'review URL. In a conversation the reply opens with a quoted link to its source; on a review '
       + 'comment it is a reply in that review thread. Running it again posts nothing while our latest comment there is the same text. Prints one JSON object.',
     flags: [
       ['--body FILE|-', 'the text, from a file or stdin (-); never an argument'],

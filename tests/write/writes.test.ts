@@ -27,8 +27,7 @@ const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOStr
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
 
-/** GitHub's reply header, as its own reply opens a conversation comment. */
-const header = (login: string, url: string) => `<sub>↳ In reply to [@${login}](${url})</sub>\n\n`;
+const header = (login: string, url: string) => `> [@${login}](${url})\n\n`;
 
 /**
  * One card (#5) with a comment that asks dev-a something, a PR of dev-a's (#6) with a review asking for changes and a
@@ -267,7 +266,7 @@ it('takes the text only from a file or stdin, never an empty one', async () => {
   expect(ours(fake).map(c => c.body)).toEqual(['From stdin.']);
 });
 
-it('replies to a conversation comment under GitHub\'s reply header, and the ask leaves owed with no sync', async () => {
+it('links the original conversation comment, and the ask leaves owed with no sync', async () => {
   const { config, fake, bodyFile } = fixture();
   const ask = `unanswered-mention:${REPO}#5:1001`;
   expect(await owedIds(config)).toContain(ask);

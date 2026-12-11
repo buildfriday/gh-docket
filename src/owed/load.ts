@@ -1,9 +1,10 @@
 import { pathToFileURL } from 'node:url';
 import type { Config } from '../config.js';
-import type { Kind, Pack, SeedQuery } from './types.js';
+import type { Kind, Pack, ReplyReader, SeedQuery } from './types.js';
 import { genericKinds } from './kinds.js';
 
 export interface Loaded {
+  replyReaders?: ReplyReader[];
   kinds: Kind[]; seeds: SeedQuery[]; agents: Record<string, string[]>; bots: string[]; packs: string[]; errors: string[]; team?: string[];
 }
 
@@ -17,6 +18,7 @@ export async function loadPacks(config: Config): Promise<Loaded> {
     try {
       const mod = await import(pathToFileURL(file).href);
       const pack: Pack = mod.default ?? mod;
+      if (pack.readReply) (out.replyReaders ??= []).push(pack.readReply);
       out.packs.push(pack.name ?? file);
       for (const k of pack.kinds ?? []) out.kinds.push({ priority: 10, ...k });
       out.seeds.push(...(pack.seeds ?? []));

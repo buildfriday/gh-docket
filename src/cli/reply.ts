@@ -1,6 +1,5 @@
 import type { Config } from '../config.js';
 import type { Run } from './common.js';
-import { REPLY_HEADER } from '../owed/query.js';
 import { openSession, base, checkActor, commentCycle, failed } from '../write/cycle.js';
 import { resolveTarget, liveComment, readBody, mirroredTitle } from '../write/targets.js';
 import { emit, stdin } from './post.js';
@@ -8,8 +7,7 @@ import type { WriteOptions } from './post.js';
 
 /**
  * `gh-docket reply TARGET --body FILE`: answer a comment or a review where it was made. In a conversation the comment
- * opens with the header GitHub's own reply writes, naming whom it answers; in a review thread it is a reply in that
- * thread, which needs none.
+ * opens with a quoted Markdown link to its source. A review-thread reply uses GitHub's parent comment ID.
  */
 export async function reply(config: Config, run: Run, o: WriteOptions): Promise<number> {
   const s = openSession(config, 'reply', o);
@@ -22,7 +20,6 @@ export async function reply(config: Config, run: Run, o: WriteOptions): Promise<
   }
   const text = readBody(o.body, o.readStdin ?? stdin);
   if ('code' in text) return emit(run, { code: text.code, result: { ...result, message: text.message } });
-  if (REPLY_HEADER.test(text.body)) return emit(run, { code: 1, result: { ...result, message: 'the body opens with a reply header already; reply writes it' } });
   const stop = await checkActor(s, result);
   if (stop) return emit(run, stop);
   let live;
@@ -35,7 +32,9 @@ export async function reply(config: Config, run: Run, o: WriteOptions): Promise<
     return emit(run, await commentCycle(s, { verb: 'reply', repo: live.repo, number: live.number, title, body: text.body, replyTo, target,
       thread: { type: 'review-thread', root: live.root! } }));
   }
-  const header = `<sub>↳ In reply to [@${live.author ?? 'ghost'}](${live.url})</sub>\n\n`;
+  const header = `> [${live.author ? '@' + live.author : 'original comment'}](${live.url})\n\n`;
+  if (text.body.replace(/\r\n/g, '\n').startsWith(header))
+    return emit(run, { code: 1, result: { ...result, message: 'the body already opens with the target attribution' } });
   return emit(run, await commentCycle(s, { verb: 'reply', repo: live.repo, number: live.number, title, body: header + text.body, replyTo, target,
     thread: { type: 'conversation' } }));
 }
