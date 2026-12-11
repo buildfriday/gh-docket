@@ -3,7 +3,8 @@ import { Mirror } from './store.js';
 import { GitHub, QuotaError, GitHubError } from './github.js';
 import { WriterLock, LockTimeout, lockFile } from './lock.js';
 import {
-  walk, ensureSource, headFeeds, backfillFeeds, openFeed, seedFeed, stamp, FeedUnavailable, headStart, trailIssues, contradicted, rereadThreads,
+  walk, ensureSource, headFeeds, backfillFeeds, openFeed, seedFeed, milestoneFeed, stamp, FeedUnavailable, headStart, trailIssues, contradicted,
+  rereadThreads,
 } from './feeds.js';
 import type { Feed, SeedQuery } from './feeds.js';
 import { scanOpen, staleFromScan, fetchDetail, resolvedSince, BATCH } from './detail.js';
@@ -244,9 +245,9 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
             try { const r = await walkAssignments(m!, gh, repo, deadline); report.changed += r.stored; }
             catch (e) { if (e instanceof QuotaError) throw e; recordError(m!, `assignments:${repo}`, e); log(`assignments:${repo}: ${(e as Error).message}`); }
           }
-          // The same list coverage expects done (seedKeys).
+          // The same list owed's coverage expects done (seedKeys), then the milestone seed, which owed doesn't wait on.
           const seedsHere = seeds.filter(s => !s.repo || repoKey(s.repo.includes('/') ? s.repo : `${config.org}/${s.repo}`) === repo);
-          const once = [openFeed(m!, repo), ...seedsHere.map(s => seedFeed(m!, repo, s))];
+          const once = [openFeed(m!, repo), ...seedsHere.map(s => seedFeed(m!, repo, s)), milestoneFeed(m!, repo)];
           for (const feed of once) {
             ensureSource(m!, feed.key);
             if (await runFeed(repo, feed, deadline)) m!.run('UPDATE source SET done=1 WHERE key=?', feed.key);

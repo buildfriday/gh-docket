@@ -35,6 +35,21 @@ it.each(kinds)('$name: a second edit in the same second is kept; a reaction coun
   m.close();
 });
 
+it('thread: a milestone or issue type in the payload is stored, and a change to either in the same second is a new sequence', () => {
+  const m = store();
+  const row = (milestone: unknown, type: unknown) => kinds[0].row('b', T, { milestone, type });
+  const stored = () => m.get('SELECT milestone_number, milestone_title, issue_type FROM thread WHERE number=5');
+  upsertThread(m, REPO, row({ number: 3, title: 'Sprint 3', state: 'open' }, { id: 7, name: 'Bug' }));
+  expect(stored()).toEqual({ milestone_number: 3, milestone_title: 'Sprint 3', issue_type: 'Bug' });
+  const seq = m.sequence();
+  expect(upsertThread(m, REPO, row({ number: 3, title: 'Sprint 3', state: 'open' }, { id: 7, name: 'Bug' }))).toBe(false);
+  expect(upsertThread(m, REPO, row(null, { id: 7, name: 'Bug' }))).toBe(true);
+  expect(upsertThread(m, REPO, row(null, { id: 8, name: 'Task' }))).toBe(true);
+  expect(stored()).toEqual({ milestone_number: null, milestone_title: null, issue_type: 'Task' });
+  expect(m.sequence()).toBe(seq + 2);
+  m.close();
+});
+
 it('thread: a label added in the same second is kept', () => {
   const m = store();
   const row = kinds[0].row;

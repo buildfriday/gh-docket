@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Mirror } from '../../src/mirror/store.js';
+import { Mirror, SCHEMA } from '../../src/mirror/store.js';
 import { GitHub } from '../../src/mirror/github.js';
 import { walkAssignments, repairAssignments } from '../../src/mirror/assignments.js';
 import { syncPass } from '../../src/mirror/sync.js';
@@ -31,18 +31,19 @@ const covered = (m: Mirror, now = Date.now()) => coverage(m, { kinds: [{ id: 'k'
   { freshnessMs: 5 * 60_000, org: 'acme', exclude: [] }, now);
 
 describe('the schema', () => {
-  it('migrates a store at schema 4: its rows stay, the assignment tables appear, and a reader opens it at 5', () => {
+  it('migrates a store at schema 4: its rows stay, the assignment tables appear, and a reader opens it', () => {
     const f = file();
     const m = Mirror.writer(f);
     m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,5,5,0,'open','Card','rev-b',?,?,'u',?)`, REPO, base, base, m.next());
     m.run(`INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (51,?,5,'rev-b','Which build?',?,?,'u',?)`, REPO, base, base, m.next());
-    // Schema 4 is this schema without the two assignment tables.
-    m.db.exec("DROP TABLE assignment_event; DROP TABLE assignment_read; UPDATE meta SET value='4' WHERE key='schema';");
+    // Schema 4 is this schema without the two assignment tables and schema 6's thread columns.
+    m.db.exec(`DROP TABLE assignment_event; DROP TABLE assignment_read; ALTER TABLE thread DROP COLUMN milestone_number;
+      ALTER TABLE thread DROP COLUMN milestone_title; ALTER TABLE thread DROP COLUMN issue_type; UPDATE meta SET value='4' WHERE key='schema';`);
     m.close();
-    expect(() => Mirror.reader(f)).toThrow('Mirror schema 4 is not 5; run gh-docket sync to migrate');
+    expect(() => Mirror.reader(f)).toThrow(`Mirror schema 4 is not ${SCHEMA}; run gh-docket sync to migrate`);
     Mirror.writer(f).close();
     const r = Mirror.reader(f);
-    expect(r.meta('schema')).toBe('5');
+    expect(r.meta('schema')).toBe(String(SCHEMA));
     expect(r.all('SELECT number, title FROM thread')).toEqual([{ number: 5, title: 'Card' }]);
     expect(r.all('SELECT id, body FROM comment')).toEqual([{ id: 51, body: 'Which build?' }]);
     expect(r.all('SELECT * FROM assignment_event')).toEqual([]);

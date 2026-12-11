@@ -42,7 +42,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 
 1. **Setup.** Honor a stored `Retry-After`. Read both quotas from `/rate_limit`, confirm `/user` is the configured `reader`, and list the org's repos (hourly). A repo that leaves the listing stops counting.
 2. **Side by side:**
-   - **Head feeds** (REST): issues, comments and review comments per repo, plus one-time seeds (every open thread, and any lists packs declare).
+   - **Head feeds** (REST): issues, comments and review comments per repo, plus one-time seeds (every open thread, any lists packs declare, and every thread with a milestone).
    - **Assignments** (REST): each repo's issue-events feed, for its assigned and unassigned events (below).
    - **The board** (GraphQL): a two-day incremental pull every pass, plus an hourly full pull that removes items gone from the board.
    - **The open-PR scan and detail** (GraphQL).
@@ -57,6 +57,8 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 A feed walks forward by `updated` from its stored cursor. Every request is page 1 of `since = cursor - 1s`, so there's no deep pagination, and an item edited mid-walk moves ahead of the cursor and is read later. The cursor moves in the same transaction as the rows it covers. A page whose 100 rows all share one second is paged within that second. The walk leaves that second only once two enumerations in a row find the same ids, because an edit between page requests can shift a row into a page already read. In the steady state the request is conditional on its ETag, so a quiet repo costs a free 304.
 
 Head feeds start `seedDays` back. Backfill feeds walk older history and stop where the head feed starts. That start is one stored value per feed, so no rows fall between the two.
+
+A thread's milestone and issue type come with its REST payload. Rows stored before schema 6 have neither, so the migration runs the open seed once more, and the milestone seed (`milestones:<repo>`) lists every thread with a milestone, open or closed, once. Until that seed finishes for a repo, "no milestone" can't be told from "not read since". Owed's coverage doesn't wait on it, since no kind reads milestones.
 
 The issue list sorts and filters by an index that can lag the issue itself, by minutes and, during an outage, by hours. A row whose index catches up after the cursor has passed its time is never listed again, and neither is an edit made in the same second as the row's last read, since it doesn't move `updated_at`. So after the issues feed catches up, one more request reads the list newest first from 30 minutes behind the cursor (`trail:<repo>` in `status`), and the pass then rereads the rows other facts contradict:
 

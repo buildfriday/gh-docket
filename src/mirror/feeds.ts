@@ -242,6 +242,18 @@ export function openFeed(m: Mirror, repo: string): Feed {
     ingest: r => upsertThread(m, repo, r),
   };
 }
+/**
+ * One-time seed: every thread with a milestone, open or closed (`milestone=*`). Rows stored before schema 6 hold no
+ * milestone until read again, so until this finishes for a repo a read can't tell "no milestone" from "not read since".
+ * After it, the issues feed carries milestone changes with the rest of the row. That assumes setting or clearing a
+ * milestone moves the issue's updated_at, as its other edits do; one that didn't would wait for the row's next edit.
+ */
+export function milestoneFeed(m: Mirror, repo: string): Feed {
+  return {
+    key: `milestones:${repo}`, url: (s, p) => `repos/${repo}/issues?milestone=*&state=all&${byUpdated(s, p)}`,
+    ingest: r => upsertThread(m, repo, r),
+  };
+}
 export interface SeedQuery { name: string; repo?: string; state?: 'open' | 'closed' | 'all'; labels?: string; assignee?: string }
 export function seedFeed(m: Mirror, repo: string, seed: SeedQuery): Feed {
   const labels = seed.labels ? `&labels=${q(seed.labels)}` : '';

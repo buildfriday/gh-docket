@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import Database from '../db.js';
 
-export const SCHEMA = 5;
+export const SCHEMA = 6;
 
 /**
  * Who assigned or unassigned whom on a thread, and when: the repo issue-events feed and the timeline repair both write
@@ -47,6 +47,13 @@ CREATE TRIGGER fts_review_ad AFTER DELETE ON review BEGIN DELETE FROM fts WHERE 
 
 /** Schema steps, run once by the writer under the lock. Readers never migrate. */
 const MIGRATIONS: Record<number, string> = {
+  // Milestone and issue type come with every REST issue payload, but rows stored before this step have neither, and no
+  // stored payload to fill them from. Open threads are read again by running the open seed once more; the milestone
+  // seed (milestones:<repo>, in sync.ts) lists every thread that has a milestone, open or closed.
+  6: `ALTER TABLE thread ADD COLUMN milestone_number INTEGER; ALTER TABLE thread ADD COLUMN milestone_title TEXT;
+ALTER TABLE thread ADD COLUMN issue_type TEXT;
+UPDATE source SET done=0, cursor=NULL, page=1 WHERE key LIKE 'open:%';
+DELETE FROM meta WHERE key LIKE 'bucket:open:%';`,
   // Assignment events start empty: the feed fills them from its first pass and the timeline repair reads back history.
   5: ASSIGNMENTS,
   // Each REST payload was kept whole beside its columns, about 350 MB that nothing read. A field wanted later
@@ -73,7 +80,8 @@ CREATE TABLE source (key TEXT PRIMARY KEY, cursor TEXT, page INTEGER NOT NULL DE
 CREATE TABLE http_etag (url TEXT PRIMARY KEY, etag TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE thread (repo TEXT NOT NULL, number INTEGER NOT NULL, id INTEGER, is_pr INTEGER NOT NULL, state TEXT, state_reason TEXT,
   title TEXT, body TEXT, author TEXT, author_type TEXT, created_at TEXT, updated_at TEXT, closed_at TEXT, merged_at TEXT,
-  comments INTEGER, html_url TEXT, reconciled_at TEXT, seq INTEGER NOT NULL, PRIMARY KEY (repo, number));
+  comments INTEGER, html_url TEXT, reconciled_at TEXT, seq INTEGER NOT NULL,
+  milestone_number INTEGER, milestone_title TEXT, issue_type TEXT, PRIMARY KEY (repo, number));
 CREATE INDEX thread_updated ON thread (updated_at);
 CREATE INDEX thread_state ON thread (state, is_pr);
 CREATE TABLE thread_assignee (repo TEXT, number INTEGER, login TEXT, PRIMARY KEY (repo, number, login));

@@ -12,6 +12,9 @@ export interface FakeRow {
   /** Set for a PR: the REST issue's pull_request field. */
   pr?: { merged_at: string | null };
   closed_at?: string | null;
+  milestone?: { number: number; title: string } | null;
+  /** The org's issue type, by name. */
+  type?: string | null;
 }
 
 /** One issue event, as the repo issue-events list gives it. */
@@ -56,8 +59,11 @@ export function fakeGitHub(options: FakeOptions) {
       const page = Number(url.searchParams.get('page') ?? 1);
       const per = Number(url.searchParams.get('per_page') ?? 30);
       const open = url.searchParams.get('state') === 'open';
+      // `milestone=*` lists threads with any milestone.
+      const anyMilestone = url.searchParams.get('milestone') === '*';
       const key = (r: FakeRow) => r.indexed_at ?? r.updated_at;
-      const sorted = rows.filter(r => (options.inclusive === false ? key(r) > since : key(r) >= since) && (!open || (r.state ?? 'open') === 'open'))
+      const sorted = rows.filter(r => (options.inclusive === false ? key(r) > since : key(r) >= since) && (!open || (r.state ?? 'open') === 'open')
+        && (!anyMilestone || !!r.milestone))
         .sort((a, b) => key(a).localeCompare(key(b)) || a.id - b.id);
       if (url.searchParams.get('direction') === 'desc') sorted.reverse();
       const body = sorted.slice((page - 1) * per, page * per).map(r => issue(r));
@@ -92,6 +98,8 @@ export function issue(r: FakeRow) {
   return { id: r.id, number: r.number, title: r.title ?? `Thread ${r.number}`, body: r.body ?? '', state: r.state ?? 'open', html_url: `https://github.com/acme/widgets/issues/${r.number}`,
     repository_url: 'https://api.github.com/repos/acme/widgets', created_at: '2026-01-01T00:00:00Z', updated_at: r.updated_at, closed_at: r.closed_at ?? null,
     user: { login: 'someone', type: 'User' }, assignees: (r.assignees ?? []).map(login => ({ login })), labels: [], comments: 0,
+    milestone: r.milestone ? { number: r.milestone.number, title: r.milestone.title, state: 'open' } : null,
+    type: r.type ? { id: 1, name: r.type } : null,
     ...(r.pr ? { pull_request: { merged_at: r.pr.merged_at } } : {}) };
 }
 

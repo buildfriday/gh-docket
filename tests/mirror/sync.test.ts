@@ -151,6 +151,27 @@ it('a backfill run before the first head sync stops where the head later starts,
   m.close();
 });
 
+it('reads every thread with a milestone once, open or closed and older than the head window, then never again', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-sync-')); dirs.push(d);
+  process.env.GH_DOCKET_SYNC_TEST_TOKEN = 'fixture';
+  const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), repos: ['acme/widgets'], token: { env: 'GH_DOCKET_SYNC_TEST_TOKEN' }, owed: { ...loadConfig().owed, packs: [] } });
+  // Closed and a year old: past the head feed's 60 days and not open, so only the milestone seed reads them.
+  const old = new Date(Date.now() - 365 * 86_400_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const gh = fakeGitHub({ issues: [
+    { id: 101, number: 1, updated_at: old, state: 'closed', milestone: { number: 2, title: 'Sprint 2' } },
+    { id: 102, number: 2, updated_at: at(old, 1), state: 'closed' },
+  ] });
+  await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch });
+  const seeded = () => gh.calls.filter(c => c.includes('milestone=')).length;
+  const once = seeded();
+  await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch });
+  const m = Mirror.reader(config.store);
+  expect(m.all('SELECT number, milestone_number, milestone_title FROM thread')).toEqual([{ number: 1, milestone_number: 2, milestone_title: 'Sprint 2' }]);
+  expect(m.get('SELECT done FROM source WHERE key=?', 'milestones:acme/widgets')).toEqual({ done: 1 });
+  m.close();
+  expect(seeded()).toBe(once);
+});
+
 describe('rows the issue list leaves behind the cursor', () => {
   // GitHub's issue list sorts and filters by an index that can lag the issue: a row whose index catches up after
   // the feed's cursor has passed its time is never listed again. Each case lags further than the trailing look,

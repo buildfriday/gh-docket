@@ -32,13 +32,16 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 const THREAD_FIELDS = [
   'id', 'is_pr', 'state', 'state_reason', 'title', 'body', 'author', 'author_type',
   'created_at', 'updated_at', 'closed_at', 'merged_at', 'comments', 'html_url',
+  'milestone_number', 'milestone_title', 'issue_type',
 ] as const;
 
 /** Incremental upsert of a REST issue or PR. An unchanged row is a no-op: no new sequence. */
 export function upsertThread(m: Mirror, repo: string, raw: any, force = false): boolean {
   const values = [raw.id, raw.pull_request ? 1 : 0, raw.state, raw.state_reason ?? null, raw.title, raw.body ?? null,
     login(raw.user), userType(raw.user), raw.created_at, raw.updated_at, raw.closed_at ?? null, raw.pull_request?.merged_at ?? null,
-    raw.comments ?? 0, raw.html_url];
+    raw.comments ?? 0, raw.html_url,
+    // `type` is the org's issue type (null on a PR, and where the org has none).
+    raw.milestone?.number ?? null, raw.milestone?.title ?? null, raw.type?.name ?? null];
   const assignees = sorted((raw.assignees ?? []).map((a: any) => a.login));
   const labels = sorted((raw.labels ?? []).map((l: any) => typeof l === 'string' ? l : l.name));
   if (!force) {
