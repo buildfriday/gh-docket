@@ -34,6 +34,8 @@ export function writeFake(o: WriteFakeOptions) {
     drop: null as null | 'after' | 'before' | 'error-after',
     /** Reads of one comment or one reaction list that fail with a 500, after the next write. */
     failReads: 0,
+    /** One page of every list read answers this instead of its rows: an error, or a body that isn't a list. */
+    brokenPage: null as null | { page: number; status: number; body: unknown },
   };
   const now = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   const html = (c: FakeComment) => c.review
@@ -52,6 +54,7 @@ export function writeFake(o: WriteFakeOptions) {
   const page = (url: URL, rows: unknown[]) => {
     const per = Math.min(o.perPage ?? 100, Number(url.searchParams.get('per_page') ?? 30));
     const n = Number(url.searchParams.get('page') ?? 1);
+    if (state.brokenPage?.page === n) return json(state.brokenPage.body, state.brokenPage.status);
     const last = Math.max(1, Math.ceil(rows.length / per));
     const link: Record<string, string> = last > 1 ? { link: `<${url.origin}${url.pathname}?per_page=${per}&page=${last}>; rel="last"` } : {};
     return json(rows.slice((n - 1) * per, n * per), 200, link);
@@ -119,8 +122,8 @@ export function writeFake(o: WriteFakeOptions) {
       return failing() ?? (c ? json(rest(c)) : notFound());
     }
     if ((m = /^\/pulls\/(\d+)\/reviews\/(\d+)$/.exec(p))) {
-      const r = (o.reviews ?? []).find(x => x.id === Number(m![2]) && x.repo === repoOf && x.number === Number(m![1]));
-      return r ? json({ id: r.id, user: { login: r.user }, html_url: `https://github.com/${r.repo}/pull/${r.number}#pullrequestreview-${r.id}` }) : notFound();
+      const r = (o.reviews ?? []).find(x => x.id === Number(m![2]) && x.repo === repoOf);
+      return r ? json({ id: r.id, user: { login: r.user }, pull_request_url: `https://api.github.com/repos/${r.repo}/pulls/${r.number}`, html_url: `https://github.com/${r.repo}/pull/${r.number}#pullrequestreview-${r.id}` }) : notFound();
     }
     if ((m = /^\/(issues|pulls)\/comments\/(\d+)\/reactions$|^\/issues\/(\d+)\/reactions$/.exec(p))) {
       const key = m[3] ? `issue:${repoOf}#${m[3]}` : `${m[1]}:${m[2]}`;

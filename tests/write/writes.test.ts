@@ -189,6 +189,39 @@ it('finds our latest comment on a later page of a long thread before deciding to
   expect(ours(fake).map(c => c.body)).toEqual(['Old.', 'New.']);
 });
 
+it.each([
+  ['page 2 refused', { page: 2, status: 403, body: { message: 'List unavailable' } }],
+  ['page 2 not a list', { page: 2, status: 200, body: { message: 'unexpected' } }],
+  ['page 1 not a list', { page: 1, status: 200, body: { message: 'unexpected' } }],
+  ['page 2 failing', { page: 2, status: 500, body: { message: 'Server Error' } }],
+])('after a lost answer, a retry that can\'t read every page of the thread (%s) posts nothing', async (_, broken) => {
+  const { config, fake, bodyFile } = fixture({ perPage: 2 });
+  await call(post, config, fake, { target: '5', body: bodyFile('Old.') });
+  fake.comments.push({ id: 1101, repo: REPO, number: 5, user: 'rev-b', body: 'More', created_at: ago(0.5) });
+  fake.state.drop = 'after';
+  expect((await call(post, config, fake, { target: '5', body: bodyFile('New.') })).code).toBe(4);
+  // Pages of two: [1001, Old.] [1101, New.]. A check that skips the page it can't read finds "Old." as our latest.
+  fake.state.brokenPage = broken;
+  const blind = await call(post, config, fake, { target: '5', body: bodyFile('New.') });
+  expect({ code: blind.code, status: blind.r.status, writes: fake.writes() }).toEqual({ code: 1, status: 'error', writes: 2 });
+  fake.state.brokenPage = null;
+  expect((await call(post, config, fake, { target: '5', body: bodyFile('New.') })).r.status).toBe('already');
+  expect(ours(fake).map(c => c.body)).toEqual(['Old.', 'New.']);
+});
+
+it.each([
+  ['ack', `https://github.com/${REPO}/issues/8#issuecomment-1001`, '#5'],
+  ['ack', `https://github.com/${REPO}/pull/7#discussion_r6001`, '#6'],
+  ['reply', `https://github.com/${REPO}/issues/8#issuecomment-1001`, '#5'],
+  ['reply', `https://github.com/${REPO}/pull/7#discussion_r6001`, '#6'],
+  ['reply', `https://github.com/${REPO}/pull/7#pullrequestreview-7001`, '#6'],
+])('%s refuses %s, whose card number isn\'t the one the comment is on, before sending', async (verb, url, actual) => {
+  const { config, fake, bodyFile } = fixture();
+  const r = await call(verb === 'ack' ? ack : reply, config, fake, { target: url, body: bodyFile('x') });
+  expect({ code: r.code, writes: fake.writes() }).toEqual({ code: 1, writes: 0 });
+  expect(r.r.message).toContain(`is on ${actual}`);
+});
+
 it('a deliberate repeat after another comment of ours posts again: only our latest comment decides "already"', async () => {
   const { config, fake, bodyFile } = fixture();
   await call(post, config, fake, { target: '5', body: bodyFile('Rebased.') });

@@ -29,16 +29,14 @@ export async function ack(config: Config, run: Run, o: WriteOptions): Promise<nu
     return emit(run, await reactionCycle(s, { repo: t.repo, number: t.number!, title: mirroredTitle(config, t.repo, t.number!), comment: null,
       after: t.after, probe: issueReactionProbe({ repo: t.repo, number: t.number! }), target: result.target }));
   }
-  let where: { type: string; number: number | null } = { type: t.type, number: t.number };
-  if (t.type === 'comment') {
-    let live;
-    try { live = await liveComment(s.writer, t); } catch (e) { return emit(run, failed(result, e)); }
-    if ('code' in live) return emit(run, { code: live.code, result: { ...result, message: live.message } });
-    where = { type: live.type, number: live.number };
-  }
-  const kind = where.type === 'review-comment' ? 'review_comment' as const : 'comment' as const;
+  // GitHub keys a reaction by the comment's id alone, so a URL naming the wrong card would still land one. The live
+  // read places the comment, and refuses one that isn't on the card the URL or the mirror says.
+  let live;
+  try { live = await liveComment(s.writer, t); } catch (e) { return emit(run, failed(result, e)); }
+  if ('code' in live) return emit(run, { code: live.code, result: { ...result, message: live.message } });
+  const kind = live.type === 'review-comment' ? 'review_comment' as const : 'comment' as const;
   return emit(run, await reactionCycle(s, {
-    repo: t.repo, number: where.number!, title: mirroredTitle(config, t.repo, where.number!), comment: { id: t.id!, kind }, after: null,
-    probe: reactionProbe({ kind, id: t.id!, repo: t.repo }), target: { type: where.type, id: t.id! },
+    repo: live.repo, number: live.number, title: mirroredTitle(config, live.repo, live.number), comment: { id: live.id, kind }, after: null,
+    probe: reactionProbe({ kind, id: live.id, repo: live.repo }), target: { type: live.type, id: live.id },
   }));
 }

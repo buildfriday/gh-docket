@@ -86,9 +86,11 @@ export async function liveComment(writer: GitHubWriter, t: Resolved): Promise<Li
     const r = await writer.get(path);
     if (r.status === 404 && kind !== kinds.at(-1)) continue;
     if (r.status !== 200) return { code: 1, message: `${path}: HTTP ${r.status}${r.status === 404 ? ' (gone, or not readable with the writer\'s token)' : ''}` };
-    const number = kind === 'issue-comment' ? tail(r.data.issue_url) : kind === 'review-comment' ? tail(r.data.pull_request_url) : t.number!;
-    // A comment whose issue moved answers from its new home; acting on it there isn't what the call named.
-    if (t.number !== null && number !== t.number) return { code: 1, message: `${t.repo}: comment ${t.id} is on #${number}, not #${t.number}` };
+    // Where GitHub says it is: a review read may not check the PR number in its path, so its own link decides.
+    const number = kind === 'issue-comment' ? tail(r.data.issue_url) : kind === 'review-comment' ? tail(r.data.pull_request_url)
+      : r.data.pull_request_url ? tail(r.data.pull_request_url) : t.number!;
+    // A URL with the wrong card number, or a comment whose issue moved: acting on it there isn't what the call named.
+    if (t.number !== null && number !== t.number) return { code: 1, message: `${t.repo}: ${kind === 'review' ? 'review' : 'comment'} ${t.id} is on #${number}, not #${t.number}; nothing sent` };
     return {
       type: kind, repo: t.repo, number, id: Number(t.id), author: r.data.user?.login ?? null, url: String(r.data.html_url ?? ''),
       root: kind === 'review-comment' ? Number(r.data.in_reply_to_id ?? t.id) : null,

@@ -68,14 +68,27 @@ export function failed(result: WriteResult, e: unknown): Outcome {
   throw e;
 }
 
-/** Every page of a list the writer can read, newest page first, until `want` finds an entry. */
+/**
+ * Every page of a list the writer can read, newest page first, until `want` finds an entry. "Not found" must mean every
+ * page was read: a page that fails, isn't a list, or can't be located leaves the answer unknown, and it throws, so the
+ * write is never sent on a guess. Only a first page GitHub refuses comes back as its status, for the caller to name.
+ */
 async function findLatest(writer: GitHubWriter, firstPath: string, want: (x: any) => boolean): Promise<{ status: number; found: any | null }> {
-  const first = await writer.get(firstPath);
-  if (first.status !== 200 || !Array.isArray(first.data)) return { status: first.status, found: null };
-  const last = Number(/[?&]page=(\d+)>;\s*rel="last"/.exec(first.link ?? '')?.[1] ?? 1);
+  const unknown = (why: string) => new GitHubError(`${firstPath.replace(/\?.*$/, '')}: ${why}, so whether this is there already is unknown; nothing sent`);
+  const read = async (page: number) => {
+    try { return await writer.get(page === 1 ? firstPath : `${firstPath}&page=${page}`); }
+    catch (e) { if (e instanceof QuotaError) throw e; throw unknown(`page ${page} failed (${(e as Error).message})`); }
+  };
+  const first = await read(1);
+  if (first.status !== 200) return { status: first.status, found: null };
+  const lastLink = /<([^>]+)>;\s*rel="last"/.exec(first.link ?? '')?.[1];
+  let last = 1;
+  try { if (lastLink) last = Number(new URL(lastLink).searchParams.get('page')); } catch { last = NaN; }
+  if ((!lastLink && /rel="next"/.test(first.link ?? '')) || !Number.isSafeInteger(last) || last < 1) throw unknown('its last page isn\'t named');
   for (let page = last; page >= 1; page--) {
-    const rows: any[] = page === 1 ? first.data : (await writer.get(`${firstPath}&page=${page}`)).data ?? [];
-    for (let i = rows.length - 1; i >= 0; i--) if (want(rows[i])) return { status: 200, found: rows[i] };
+    const r = page === 1 ? first : await read(page);
+    if (r.status !== 200 || !Array.isArray(r.data)) throw unknown(`page ${page} answered ${r.status === 200 ? 'with no list' : `HTTP ${r.status}`}`);
+    for (let i = r.data.length - 1; i >= 0; i--) if (want(r.data[i])) return { status: 200, found: r.data[i] };
   }
   return { status: 200, found: null };
 }
