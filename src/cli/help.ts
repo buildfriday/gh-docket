@@ -55,6 +55,22 @@ export const COMMANDS: CommandHelp[] = [
     example: 'gh-docket cards 41 42 widgets#7 --since <token> --wait 600',
   },
   {
+    name: 'comment', usage: 'gh-docket comment ID|URL [--refresh] [--repo R] [--json]',
+    about: 'One comment from the mirror, its body exactly as GitHub gave it (never cleaned or clipped), with its author, '
+      + 'thread, and created and edited times. A bare ID is looked up among conversation comments, then review comments. '
+      + 'A URL ending in #issuecomment-ID, #discussion_rID or #rID names one; #pullrequestreview-ID prints a stored review. '
+      + 'Never syncs; it says how old its feed is.',
+    flags: [
+      ['--refresh', 'read the comment from GitHub first and store it: one GET after the reader check '
+        + '(two for a bare ID the mirror lacks, trying each kind). Not for a review'],
+      ['--repo R', 'the repo for refreshing a bare ID the mirror lacks, REPO or OWNER/REPO'],
+      ['--json', 'the same as JSON'],
+    ],
+    exit: '0 current · 2 its feed is stale or failed, or the refresh failed and the stored copy is shown (named under INCOMPLETE)'
+      + ' · 1 not in the mirror (--refresh reads it), a bare ID to refresh with no URL or --repo, or the input isn\'t an ID or comment URL',
+    example: 'gh-docket comment https://github.com/acme/widgets/pull/7#discussion_r1234 --refresh',
+  },
+  {
     name: 'issue', usage: 'gh-docket issue TARGET [--comments] [--since TOKEN] [--refresh [--force]]',
     about: 'One issue or PR from the mirror as JSON: the thread, its comments with --comments, how fresh they are, '
       + 'and a reader token for --since. TARGET takes the forms card does. Always JSON.',

@@ -59,6 +59,10 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
         refs: f.positional, json: f.flags.has('json'), since: flag(f, 'since'), wait: flag(f, 'wait'), noSync: f.flags.has('no-sync'),
       });
     }
+    case 'comment': {
+      const { comment } = await import('./cli/comment.js');
+      return comment(config, run, { target: f.positional[0], json: f.flags.has('json'), refresh: f.flags.has('refresh'), repo: flag(f, 'repo') });
+    }
     case 'issue': {
       const { issue } = await import('./cli/issue.js');
       return issue(config, run, {
