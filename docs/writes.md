@@ -24,11 +24,11 @@ Without a `write` block, `ack`, `reply` and `post` exit 2 and say writes aren't 
 
 1. **Who.** The writer is `--as` or `write.as`. Before anything else, gh-docket GETs `/user` with that writer's token and refuses (exit 2, nothing sent) unless the login is the writer the call named.
 2. **Live read.** It reads the target from GitHub with the writer's token: the thread, the comment or review being answered, or the reactions already there. Its author and URL come from this read, not the mirror.
-3. **Already?** If our latest comment on that thread (for a reply in a review thread, our latest comment in that thread) is the same text, or our 👍 is already on the comment, the call exits 0 with `status: "already"` and sends nothing. Line endings and trailing whitespace don't count as a difference. Only the latest comment decides, so posting the same text again after something else of ours still posts.
+3. **Already?** If the latest comment in the thread is ours and has the same text, or our 👍 is already present, the call exits 0 with `status: "already"`. If our latest comment matches but someone else has since replied in that thread, the call exits 2 with the matching comment's ID and URL. Check the conversation and give a new reply distinct wording. Comments in other review threads do not count. The comparison ignores line endings and trailing whitespace.
 4. **Gates, before.** Each gate gets the write as JSON. The first that doesn't allow stops the write: exit 2, nothing sent. `--dry-run` stops here too, with exit 2, after every check and gate has passed.
-5. **One write.** It is sent once and never retried. If the answer is lost (the connection fails, or GitHub answers 5xx), the write may have landed: exit 4, `status: "uncertain"`, with the target and, for a comment, the SHA-256 of the body. Run the same call again: step 3 finds the comment if it landed and posts it if it didn't. There is no local journal; the thread itself is the record.
+5. **One write.** The command sends once. If the connection fails or GitHub answers 5xx, the write may have landed. Exit 4 reports `status: "uncertain"`, the target and, for a comment with a lost response, the SHA-256 of its body. Inspect the thread before retrying. If the comment is there, stop. Another comment from the same account can move it past the latest-comment check, and a retry would post it twice.
 6. **Read back.** Under the mirror's writer lock (waiting up to 10 s), the read client fetches what was written with the reader's token and stores it through the same upserts the feeds use. For `ack` that is the reaction answer `owed` reads, so the item leaves `owed` with no sync. Only reads made with the reader's token write the mirror, so nothing only a writer can see enters it.
-7. **Gates, after.** Each gate gets the same JSON with `phase: "after"` and the result. A failing after-gate is a warning: it is listed in the output with the input it got, so it can be run again by hand, and the exit code doesn't change.
+7. **Gates, after.** Each gate gets the same JSON with `phase: "after"` when this invocation sends and verifies a write. An `already` result can identify a comment posted by another client using the same account. It runs no after-gates. A write that landed during an uncertain call can therefore be missing from a gate's audit. If an after-gate fails, the output includes its input for manual recovery. Check which effects it completed before replaying it.
 
 The output is always one JSON object on stdout:
 
@@ -45,7 +45,7 @@ The output is always one JSON object on stdout:
 | 0 | `verified` (written and read back) or `already` (it was there; nothing sent) |
 | 1 | An error, or GitHub refused the write (a 4xx: nothing was written) |
 | 2 | Refused before anything was sent: writes not configured, an unknown writer, a token that isn't the writer's, a gate, `--dry-run`, or a target the verb can't act on |
-| 4 | Sent but not verified (`uncertain`): look before running it again. Running the same call again is safe: it sends nothing if the write landed |
+| 4 | Sent but unverified (`uncertain`). Inspect the named target and retry only if the write is missing. |
 
 The text of a comment comes from `--body FILE`, or from stdin with `--body -`. It never travels as an argument, so it can't end up in shell history or a process list. Tokens never appear in arguments, logs, errors or output.
 

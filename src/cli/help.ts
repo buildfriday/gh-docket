@@ -163,7 +163,7 @@ export const COMMANDS: CommandHelp[] = [
     name: 'reply', usage: 'gh-docket reply TARGET --body FILE|- [--as LOGIN] [--dry-run] [--repo R] [--who LOGIN]',
     about: 'Answer a comment or a review where it was made, as the writer (opt-in). TARGET is an owed item id, a comment id, or a comment or '
       + 'review URL. In a conversation the reply opens with a quoted link to its source; on a review '
-      + 'comment it is a reply in that review thread. Running it again posts nothing while our latest comment there is the same text. Prints one JSON object.',
+      + 'comment it is a reply in that review thread. A repeat of our latest text returns already, or exits 2 if someone has since replied there. Prints one JSON object.',
     flags: [
       ['--body FILE|-', 'the text, from a file or stdin (-); never an argument'],
       ['--as LOGIN', 'write as this configured writer instead of write.as'],
@@ -179,7 +179,7 @@ export const COMMANDS: CommandHelp[] = [
   {
     name: 'post', usage: 'gh-docket post TARGET --body FILE|- [--as LOGIN] [--dry-run]',
     about: 'A new comment on a card or PR, as the writer (opt-in). TARGET is a card as card takes it. The comment is read back and stored '
-      + 'from the reader\'s read, so card shows it at once. Running it again posts nothing while our latest comment there is the same text. '
+      + 'from the reader\'s read, so card shows it at once. A repeat of our latest text returns already, or exits 2 if someone has since replied. '
       + 'Prints one JSON object.',
     flags: [
       ['--body FILE|-', 'the text, from a file or stdin (-); never an argument'],

@@ -171,18 +171,28 @@ export async function commentCycle(s: WriteSession, plan: CommentPlan): Promise<
   const stop = await checkActor(s, result);
   if (stop) return stop;
   const review = plan.thread.type === 'review-thread' ? plan.thread.root : null;
-  const ours = (c: any) => String(c?.user?.login ?? '').toLowerCase() === s.actor.toLowerCase()
-    && (review === null || c.id === review || c.in_reply_to_id === review);
+  let newerReply = false;
+  const latestByWriter = (c: any) => {
+    if (review !== null && c.id !== review && c.in_reply_to_id !== review) return false;
+    if (String(c?.user?.login ?? '').toLowerCase() === s.actor.toLowerCase()) return true;
+    // findLatest visits newest first. Only a later comment in this thread makes the intent ambiguous.
+    newerReply = true;
+    return false;
+  };
   const listPath = review === null ? `repos/${repo}/issues/${number}/comments?per_page=100` : `repos/${repo}/pulls/${number}/comments?per_page=100`;
   const onePath = (id: number) => review === null ? `repos/${repo}/issues/comments/${id}` : `repos/${repo}/pulls/comments/${id}`;
   const store = (m: Mirror, data: any) => review === null ? upsertComment(m, repo, data) : upsertReviewComment(m, repo, data);
   const matches = (id: number) => (data: any) => data?.id === id && sameText(data.body, body);
   try {
-    const live = await findLatest(s.writer, listPath, ours);
+    const live = await findLatest(s.writer, listPath, latestByWriter);
     if (live.status === 404) return { code: 1, result: { ...result, message: `${repo}#${number} is not readable with the writer's token` } };
     if (live.status !== 200) return { code: 1, result: { ...result, message: `reading the thread: HTTP ${live.status}` } };
     if (live.found && sameText(live.found.body, body)) {
       const id = Number(live.found.id);
+      if (newerReply) {
+        return { code: 2, result: { ...result, status: 'refused', id, url: live.found.html_url ?? null,
+          message: `comment ${id} already has this text and someone has replied since. Check the thread. For a new reply, say what changed. Nothing sent` } };
+      }
       const back = await readBack(s, onePath(id), matches(id), store);
       return { code: 0, result: { ...result, status: 'already', id, url: live.found.html_url ?? null, mirror: back.verified ? back.mirror : 'pending',
         message: 'our latest comment on this thread is this text already; nothing sent' } };
@@ -208,7 +218,7 @@ export async function commentCycle(s: WriteSession, plan: CommentPlan): Promise<
   } catch (e) {
     if (e instanceof WriteUncertain) {
       return { code: 4, result: { ...result, status: 'uncertain', bodySha256: createHash('sha256').update(body).digest('hex'),
-        message: `${e.message}: the comment may exist. Run the same call again: it posts nothing if our latest comment on ${repo}#${number} is this text` } };
+        message: `${e.message}: check ${repo}#${number} for this comment before retrying. A later comment from ${s.actor} can hide it from the duplicate check` } };
     }
     return failed(result, e);
   }

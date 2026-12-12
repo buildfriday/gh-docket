@@ -295,6 +295,20 @@ it('replies to a review comment inside its thread, under the thread\'s first com
   expect((await call(reply, config, fake, { target: '6002', body: bodyFile('Fixed.') })).r.status).toBe('already');
 });
 
+it('refuses an ambiguous repeat after someone answers in the same review thread', async () => {
+  const { config, fake, bodyFile } = fixture({ perPage: 2 });
+  const args = { target: '6002', body: bodyFile('Fixed.') };
+  const first = await call(reply, config, fake, args);
+  const followup = { id: 7002, repo: REPO, number: 6, user: 'rev-c', body: 'Still failing.', created_at: ago(0) };
+  fake.comments.push({ ...followup, review: {} });
+  expect((await call(reply, config, fake, args)).r.status).toBe('already');
+  fake.comments.push({ ...followup, id: 7003, review: { in_reply_to_id: 6001 } });
+  expect(await call(reply, config, fake, args)).toMatchObject({
+    code: 2, r: { status: 'refused', id: first.r.id, url: first.r.url },
+  });
+  expect(fake.writes()).toBe(1);
+});
+
 it('acks with a +1 on the comment or the card the item is about, and the item leaves owed with no sync', async () => {
   const { config, fake } = fixture();
   const ask = `unanswered-mention:${REPO}#5:1001`;

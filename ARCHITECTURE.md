@@ -128,7 +128,7 @@ Every read request goes through `GitHub` (`github.ts`):
 `ack`, `reply` and `post` are off until the config has a `write` block, and dispatch loads them, their client and their token only when one of them runs; no read and no sync touches any of it. [docs/writes.md](docs/writes.md) is the user's view and the gate contract; this is how it holds together.
 
 - **Who.** `GitHubWriter` is its own class, not a loosened `GitHub`. It GETs `/user` with the writer's token before anything else and refuses unless the login is the writer the call named. It stops on a back-off and never repeats a write.
-- **Already, without a journal.** Before sending, the live read looks at our latest comment on the thread (or in the review thread), or our reactions on the comment. The same text, or our 👍, means the write is done. That one rule makes an uncertain write safe to run again: a lost answer exits 4, and the next identical call finds the comment if it landed. Only the latest comment decides, so a deliberate repeat later still posts.
+- **Already, without a journal.** Before sending, the live read checks our latest comment in the thread or our reactions on the target. Matching text returns `already` while ours is the newest comment. If someone else replied since, the command refuses and identifies the matching comment. After a different comment from our account, the same text can be posted again. Inspect the thread before retrying an uncertain write.
 - **The mirror is written only from reader reads.** After a write, the read client fetches it again with the reader's token under the writer lock and stores it through the feeds' upserts (for `ack`, the reaction probe `owed` reads), so their newer-wins checks apply and nothing only a writer can see enters the mirror. When the reader can't see it, the writer's read verifies it and nothing is stored (`mirror: "skipped"`); when the lock stays busy for 10 s, the next sync stores it (`"pending"`). A busy lock never fails a write that succeeded.
 - **Targets are typed.** An owed item carries the `target` a verb acts on (a comment, a review, or the card), set by the kind that made it, so an item id resolves to what to react to or answer, and a verb refuses a target it can't settle, naming the one that can.
 - **Gates** are commands, run with no shell, each with one deadline, their output drained and capped. Before a write, the first that doesn't allow refuses it; after, a failure is a warning carrying its input.
@@ -140,7 +140,7 @@ These are what the tests defend. A change that breaks one needs a very good reas
 - Reads never write to GitHub, and no read or sync loads a writer token.
 - A write goes out only as the account the call named.
 - A write never passes text through argv.
-- A write is sent once. One that can't be verified exits 4, and running it again sends nothing if it landed.
+- Each invocation sends at most one write. An unverified write exits 4 and identifies the target to inspect.
 - The mirror is written only from reads made with the reader's token.
 - One writer at a time. Readers never write.
 - A partial or failed answer never deletes a stored fact.
