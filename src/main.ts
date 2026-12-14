@@ -5,8 +5,8 @@ import type { Run } from './cli/common.js';
 import { status } from './cli/status.js';
 import { syncPass } from './mirror/sync.js';
 import type { SyncReport } from './mirror/sync.js';
-import { COMMANDS, helpFor, rootHelp, invokedName } from './cli/help.js';
-import { ghShaped } from './cli/gh-shaped.js';
+import { COMMANDS, helpFor, rootHelp, invokedName, ghHelp } from './cli/help.js';
+import { fallback, ghShaped, isGhRead } from './cli/gh-shaped.js';
 
 const isWriteVerb = (cmd: string): cmd is 'ack' | 'reply' | 'post' => cmd === 'ack' || cmd === 'reply' || cmd === 'post';
 
@@ -123,16 +123,22 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
   }
 }
 
-export async function main(args: string[], write = (text: string) => { process.stdout.write(text + '\n'); }): Promise<number> {
+export async function main(args: string[], write = (text: string) => { process.stdout.write(text + '\n'); },
+  warn = (text: string) => { process.stderr.write(text + '\n'); }): Promise<number> {
+  const compat = isGhRead(args);
   // Help never runs the command: `gh-docket owed --help` must not sync.
   const asksHelp = args.includes('--help') || args.includes('-h') || args[0] === 'help';
   if (args.length === 0 || asksHelp) {
+    if (compat || args[0] === 'pr' || (args[0] === 'help' && isGhRead(args.slice(1)))) {
+      write(ghHelp(invokedName()));
+      return 0;
+    }
     const named = COMMANDS.find(c => c.name === (args[0] === 'help' ? args[1] : args[0]));
     write(named ? helpFor(named, invokedName()) : rootHelp(invokedName()));
     return 0;
   }
   // A gh command typed here gets the one line that says what answers it, and needs no config to say so.
-  const shaped = ghShaped(args, invokedName());
+  const shaped = !compat && ghShaped(args, invokedName());
   if (shaped) { write(shaped); return 1; }
   const started = performance.now();
   const run = makeRun(write);
@@ -140,15 +146,21 @@ export async function main(args: string[], write = (text: string) => { process.s
   let code = 1;
   try {
     config = loadConfig();
-    code = await dispatch(config, args, run);
+    if (compat) {
+      const { ghRead } = await import('./cli/gh-read.js');
+      code = ghRead(config, args, run, warn);
+    } else code = await dispatch(config, args, run);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    if (isWriteVerb(args[0])) {
+    if (compat) {
+      warn(message);
+      code = 2;
+    } else if (isWriteVerb(args[0])) {
       const { base } = await import('./write/cycle.js');
       run.write(JSON.stringify(base(args[0], null, { message })));
     } else run.write(`gh-docket: ${message}`);
-    code = 1;
   } finally {
+    if (compat && code === 2) warn(`use ${fallback(args)}`);
     if (config) logUsage(config, {
       cmd: args[0], ms: Math.round(performance.now() - started), bytes: run.bytes, dataAgeMs: run.dataAgeMs,
       apiCalls: run.apiCalls, exit: code, ...(run.pass ? { pass: run.pass } : {}),

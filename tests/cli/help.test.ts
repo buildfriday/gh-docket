@@ -40,9 +40,6 @@ it('answers --help with a task table of 25 lines at most, a row for every comman
 it('answers a gh command with one line naming the command that answers it, or saying gh holds it, and exit 1', async () => {
   process.env.GH_DOCKET_NAME = 'ghx';
   const expected: Array<[string[], string]> = [
-    [['issue', 'view', '22400'], 'ghx: use "ghx card 22400"'],
-    [['pr', 'view', '5'], 'ghx: use "ghx card 5"'],
-    [['issue', 'view', '5', '-R', 'acme/widgets', '--comments'], 'ghx: use "ghx card acme/widgets#5"'],
     [['issue', 'list', '--state', 'open'], 'ghx: use "ghx list"'],
     [['pr', 'list'], 'ghx: use "ghx list --prs"'],
     [['api', 'repos/o/r/issues/comments/9'], 'ghx: use "ghx comment 9"'],

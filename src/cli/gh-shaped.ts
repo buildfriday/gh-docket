@@ -1,8 +1,11 @@
-/**
- * A `gh` command typed at gh-docket, as an agent used to gh will: the one line saying which command answers it from the
- * mirror, or that the mirror doesn't hold it and gh does. null when `args` isn't gh-shaped, so `issue 5` still reaches
- * the issue command.
- */
+export function isGhRead([cmd, sub]: string[]): boolean {
+  return (cmd === 'issue' || cmd === 'pr') && sub === 'view';
+}
+
+export function fallback(args: string[]) {
+  const quote = (s: string) => /^[\w.,=/:-]+$/.test(s) ? s : "'" + s.replaceAll("'", "''") + "'";
+  return 'gh ' + args.map(quote).join(' ');
+}
 
 /** gh's issue and pr subcommands; `issue` followed by anything else is gh-docket's own issue command. */
 const ISSUE_VERBS = new Set(['view', 'list', 'comment', 'create', 'close', 'reopen', 'edit', 'delete', 'develop', 'lock',
@@ -29,7 +32,6 @@ export function ghShaped(args: string[], name: string): string | null {
   };
 
   if ((cmd === 'issue' && ISSUE_VERBS.has(sub)) || cmd === 'pr') {
-    if (sub === 'view') return use(`card ${target()}`);
     if (sub === 'list') return use(cmd === 'pr' ? 'list --prs' : 'list');
     // gh takes a comment's text as an argument; post takes it from a file or stdin.
     if (sub === 'comment') return use(`post ${target()} --body FILE`);

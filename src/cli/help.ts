@@ -279,6 +279,19 @@ const TASKS: Array<[want: string, command: string]> = [
   ['How it has been used, and how fast', 'stats'],
 ];
 
+export function ghHelp(name: string): string {
+  return [
+    `${name} issue view N [-R OWNER/REPO] [--json FIELDS]`,
+    `${name} pr view N [-R OWNER/REPO] [--json FIELDS]`,
+    'Use --repo (-R) or defaultRepo. Without --json, view prints the title, state, URL and body.',
+    'Comma-separated fields include number,title,state,body,url,author,labels,assignees,comments,projectItems,',
+    'createdAt,updatedAt,closed,closedAt,milestone and issue stateReason,issueType. PRs also have id,headRefName,',
+    'headRefOid,baseRefName,isDraft,mergedAt,reviewDecision,reviews,reviewRequests,closingIssuesReferences.',
+    'Nested objects include mirrored fields only. projectItems covers the configured board.',
+    'Mirror only. Age on stderr. Exit 2 with a gh command for unsupported, incomplete or stale reads.',
+  ].join('\n');
+}
+
 export function rootHelp(name = 'gh-docket'): string {
   const width = Math.max(...TASKS.map(([want]) => want.length)) + 2;
   return [
@@ -288,7 +301,7 @@ export function rootHelp(name = 'gh-docket'): string {
     ...TASKS.map(([want, command]) => `${want.padEnd(width)}${name} ${command}`),
     '',
     'N: a number, #N, REPO#N, OWNER/REPO#N or a URL. ITEM: an id from owed --json. COMMENT: id or URL.',
-    'Reads sync first when the mirror is over 5 minutes old, and print a TOKEN for --since.',
+    `gh syntax (mirror only): ${name} issue view N or ${name} pr view N --json FIELDS. See ${name} pr --help.`,
     'Not in the mirror, so use gh: diffs, CI runs and checks, file contents.',
     `\`${name} CMD --help\` shows one command. Config: $GH_DOCKET_CONFIG; writes need its write block.`,
     'Exit codes: 0 current and complete · 2 answered, but stale or incomplete (it says what) · 1 error',
