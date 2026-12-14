@@ -25,21 +25,31 @@ interface Review {
 }
 
 /** Track the dependencies of this projection only. A stale board doesn't affect --json title. */
-export class GhRead {
+export class Coverage {
   readonly keys = new Set<string>();
   readonly problems: string[] = [];
-  constructor(readonly m: Mirror, readonly config: Config, readonly repo: string) {
+  constructor(readonly m: Mirror, readonly config: Config) {}
+  list(repo: string, state: string) {
+    this.keys.add('issues:' + repo);
+    if (state === 'open' || state === 'all') this.keys.add('open:' + repo);
+    if (state !== 'open') this.keys.add('issues-backfill:' + repo);
+  }
+  health() {
+    const sources = [...this.keys].map(key => sourceHealth(this.m, key, this.config.freshnessMs));
+    const ages = sources.flatMap(s => s.ageMs === null ? [] : [s.ageMs]);
+    return { ageMs: ages.length ? Math.max(...ages) : null, problems: [...this.problems, ...problemLines(sources)] };
+  }
+}
+
+export class GhRead extends Coverage {
+  constructor(m: Mirror, config: Config, readonly repo: string) {
+    super(m, config);
     const row = m.get<{ readable: number }>('SELECT readable FROM repo WHERE name=? AND seen_at IS NOT NULL', repo);
     if (!row?.readable || excludedRepos(config).has(repo)) this.problems.push(`repo:${repo} isn't mirrored or readable`);
     this.need('issues');
   }
   need(...feeds: string[]) {
     for (const feed of feeds) this.keys.add(feed + ':' + this.repo);
-  }
-  health() {
-    const sources = [...this.keys].map(key => sourceHealth(this.m, key, this.config.freshnessMs));
-    const ages = sources.flatMap(s => s.ageMs === null ? [] : [s.ageMs]);
-    return { ageMs: ages.length ? Math.max(...ages) : null, problems: [...this.problems, ...problemLines(sources)] };
   }
   thread(number: number, pr: boolean) {
     const t = this.m.get<Thread>('SELECT * FROM thread WHERE repo=? AND number=?', this.repo, number);
@@ -134,6 +144,7 @@ const prFields: Record<string, Field> = {
   reviewDecision: (_, read, detail) => detail().review_decision ?? '',
   isDraft: (_, read, detail) => !!detail().draft,
 };
+export const prListFields = { ...shared, ...prFields };
 
 export function viewFields(pr: boolean): Record<string, Field> {
   return {

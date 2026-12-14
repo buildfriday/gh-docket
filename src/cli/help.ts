@@ -283,6 +283,11 @@ export function ghHelp(name: string): string {
   return [
     `${name} issue view N [-R OWNER/REPO] [--json FIELDS]`,
     `${name} pr view N [-R OWNER/REPO] [--json FIELDS]`,
+    `${name} pr list [-s open|closed|merged|all] [-H HEAD] [-B BASE] [-d] [-a LOGIN] [-A LOGIN] [-l LABEL]`,
+    'List filters: --state, --head, --base, --draft, --assignee, --author, --label. Scalar fields and milestone.',
+    `${name} search issues WORDS [--state open|closed] [--json number,title,state,url]`,
+    'Search ranks titles and bodies locally across mirrored repos. List and search accept --repo (-R),',
+    '--limit (-L, default 30), --json FIELDS and --jq EXPR.',
     `${name} api [-X GET] repos/OWNER/REPO/{issues|pulls}/N[/comments] [--paginate [--slurp]]`,
     'REST returns mirrored fields only. Use page and per_page in the URL or --paginate for all pages.',
     '--slurp preserves page boundaries. --jq EXPR (-q) uses jq on PATH per page or on --json output.',

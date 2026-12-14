@@ -2,13 +2,14 @@ import { parseArgs } from 'node:util';
 import type { Config } from '../config.js';
 import { Mirror } from '../mirror/store.js';
 import { age, type Run } from './common.js';
-import { GhRead, projection, viewFields } from './gh-data.js';
+import { type Coverage, GhRead, projection, viewFields } from './gh-data.js';
+import { prList, searchIssues } from './gh-list.js';
 import { parseTarget } from './tokens.js';
 import { api } from './gh-api.js';
 import { filterJson } from './gh-jq.js';
 
 export interface Answer {
-  read: GhRead; data: unknown; text?: string; fields?: string[]; jq?: string; pages?: boolean;
+  read: Coverage; data: unknown; text?: string; fields?: string[]; jq?: string; pages?: boolean; note?: string;
 }
 
 function view(config: Config, m: Mirror, args: string[]): Answer {
@@ -36,7 +37,8 @@ function snapshot(config: Config, args: string[]) {
   const m = Mirror.reader(config.store);
   try {
     return m.snapshot(() => {
-      const result = args[0] === 'api' ? api(config, m, args) : view(config, m, args);
+      const query = args[0] === 'api' ? api : args[0] === 'search' ? searchIssues : args[1] === 'list' ? prList : view;
+      const result = query(config, m, args);
       return { ...result, ...result.read.health() };
     });
   } finally { m.close(); }
@@ -48,8 +50,8 @@ export function ghRead(config: Config, args: string[], run: Run, warn: (text: st
   run.dataAgeMs = answer.ageMs;
   const output = answer.jq === undefined ? answer.text ?? JSON.stringify(answer.data)
     : filterJson(answer.jq, answer.fields!, answer.pages ? answer.data as unknown[] : [answer.data]);
-  if (output !== undefined) run.write(output);
-  warn(`data ${age(answer.ageMs)} old`);
+  if (output !== undefined && answer.text !== '') run.write(output);
+  warn(`data ${age(answer.ageMs)} old${answer.note ? ' · ' + answer.note : ''}`);
   if (answer.problems.length) { warn(answer.problems.join(' · ')); return 2; }
   return 0;
 }

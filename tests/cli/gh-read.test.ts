@@ -19,6 +19,7 @@ beforeEach(() => {
   m = Mirror.writer(loadConfig().store);
   const now = new Date().toISOString();
   m.run('INSERT INTO repo(name,readable,seen_at) VALUES (?,1,?)', repo, now);
+  m.run("INSERT INTO source(key,caught_up_at) VALUES ('repos',?)", now);
   for (const source of ['issues', 'comments', 'review_comments', 'open', 'scan', 'detail', 'milestones',
     'issues-backfill', 'comments-backfill', 'review_comments-backfill']) {
     m.run('INSERT INTO source(key,caught_up_at,done) VALUES (?,?,1)', source + ':' + repo, now);
@@ -191,4 +192,31 @@ it('explains how to get the unfiltered data without jq on PATH', async () => {
     expect(r.err).toContain('PATH');
     expect(r.err).toContain('| jq');
   } finally { vi.unstubAllEnvs(); }
+});
+
+it('limits search after filtering to issues in scope, with REST search state and coverage', async () => {
+  pull();
+  const query = ['search', 'issues', 'Thread', '-L', '1', '--json', 'number,title,state'];
+  const r = await read(...query);
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toEqual([{ number: 1, title: 'Thread 1', state: 'open' }]);
+  m.run("DELETE FROM source WHERE key LIKE 'issues-backfill:%'");
+  expect((await read(...query, '-R', repo)).err).toContain('issues-backfill');
+  expect((await read(...query, '--state=open')).code).toBe(0);
+  expect((await read(...query, 'in:comments')).code).toBe(2);
+});
+
+// cli/cli pkg/cmd/pr/shared/lister.go includes merged PRs under --state closed.
+it('filters PRs before limiting and refuses to certify an empty branch list with missing detail', async () => {
+  pull(true);
+  const query = ['pr', 'list', '--json', 'number,state,headRefName'];
+  expect(JSON.parse((await read(...query)).out)).toEqual([]);
+  const r = await read(...query, '--state', 'closed', '-H', 'topic');
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toEqual([{ number: 2, state: 'MERGED', headRefName: 'topic' }]);
+  m.run('DELETE FROM pull');
+  const incomplete = await read(...query, '--state', 'all', '-B', 'main');
+  expect(incomplete.code).toBe(2);
+  expect(incomplete.err).toContain('detail');
+  expect((await read('pr', 'list', '--json', 'files')).code).toBe(2);
 });

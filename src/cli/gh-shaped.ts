@@ -7,6 +7,7 @@ function apiWrite(args: string[]) {
 export function isGhRead(args: string[]): boolean {
   const [cmd, sub] = args;
   if (cmd === 'api') return !apiWrite(args);
+  if (cmd === 'pr' && sub === 'list' || cmd === 'search' && sub === 'issues') return true;
   return (cmd === 'issue' || cmd === 'pr') && sub === 'view';
 }
 
@@ -44,14 +45,14 @@ export function ghShaped(args: string[], name: string): string | null {
   };
 
   if ((cmd === 'issue' && ISSUE_VERBS.has(sub)) || cmd === 'pr') {
-    if (sub === 'list') return use(cmd === 'pr' ? 'list --prs' : 'list');
+    if (sub === 'list') return use('list');
     // gh takes a comment's text as an argument; post takes it from a file or stdin.
     if (sub === 'comment') return use(`post ${target()} --body FILE`);
     // The other reads gh has here (checks, diffs, status) aren't mirrored; the rest are gh's writes.
     return sub === 'checks' || sub === 'diff' || sub === 'status' ? gh : notOurs;
   }
   if (cmd === 'run') return gh;
-  if (cmd === 'search' && (sub === 'issues' || sub === 'prs')) return use(`search ${words.slice(1).join(' ') || 'TEXT'}`);
+  if (cmd === 'search' && sub === 'prs') return use(`search ${words.slice(1).join(' ') || 'TEXT'}`);
   if (cmd === 'api') {
     // The endpoint, wherever it sits among values of flags like -X GET or --jq.
     const endpoint = words.find(w => /^(?:\/?repos\/|https:\/\/api\.github\.com\/)/i.test(w)) ?? '';
