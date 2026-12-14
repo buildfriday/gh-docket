@@ -54,7 +54,22 @@ const note = `gh-docket ${sha}, installed by ${root.replaceAll('\\', '/')}/insta
 // Every name runs the same bundle, so each entry point passes its own in GH_DOCKET_NAME for the help to print.
 const shims = name => ({
   '': `#!/bin/sh\n# ${note}\nGH_DOCKET_CONFIG="\${GH_DOCKET_CONFIG:-${config}}"\nGH_DOCKET_NAME='${name}'\nexport GH_DOCKET_CONFIG GH_DOCKET_NAME\nexec node --disable-warning=ExperimentalWarning '${entry}' "$@"\n`,
-  '.ps1': `# ${note}\n$prior = $env:GH_DOCKET_CONFIG\n$priorName = $env:GH_DOCKET_NAME\nif (-not $prior) { $env:GH_DOCKET_CONFIG = '${config}' }\n$env:GH_DOCKET_NAME = '${name}'\ntry { & node --disable-warning=ExperimentalWarning '${entry}' @args } finally { $env:GH_DOCKET_CONFIG = $prior; $env:GH_DOCKET_NAME = $priorName }\nexit $LASTEXITCODE\n`,
+  '.ps1': `# ${note}
+# PowerShell binds unquoted --json number,state as an array for scripts, but as one string for gh.exe.
+# Preserve arrays of targets for native commands such as cards.
+if ($args.Count -ge 2 -and ($args[0] -in 'pr','api' -or
+    ($args[0] -eq 'issue' -and $args[1] -eq 'view') -or ($args[0] -eq 'search' -and $args[1] -eq 'issues'))) {
+  for ($i = 1; $i -lt $args.Count; $i++) {
+    if ($args[$i] -is [array]) { $args[$i] = $args[$i] -join ',' }
+  }
+}
+$prior = $env:GH_DOCKET_CONFIG
+$priorName = $env:GH_DOCKET_NAME
+if (-not $prior) { $env:GH_DOCKET_CONFIG = '${config}' }
+$env:GH_DOCKET_NAME = '${name}'
+try { & node --disable-warning=ExperimentalWarning '${entry}' @args } finally { $env:GH_DOCKET_CONFIG = $prior; $env:GH_DOCKET_NAME = $priorName }
+exit $LASTEXITCODE
+`,
   '.cmd': `@echo off\r\nrem ${note}\r\nsetlocal\r\nif not defined GH_DOCKET_CONFIG set "GH_DOCKET_CONFIG=${config}"\r\nset "GH_DOCKET_NAME=${name}"\r\nnode --disable-warning=ExperimentalWarning "${entry}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
 });
 fs.mkdirSync(bin, { recursive: true });
