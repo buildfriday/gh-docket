@@ -2,29 +2,28 @@ import { parseArgs } from 'node:util';
 import type { Config } from '../config.js';
 import { Mirror } from '../mirror/store.js';
 import { age, type Run } from './common.js';
-import { type Coverage, GhRead, projection, viewFields } from './gh-data.js';
+import { type Coverage, GhRead, outputFlags, projection, requestedFields, viewFields } from './gh-data.js';
 import { prList, searchIssues } from './gh-list.js';
 import { parseTarget } from './tokens.js';
 import { api } from './gh-api.js';
 import { filterJson } from './gh-jq.js';
 
 export interface Answer {
-  read: Coverage; data: unknown; text?: string; fields?: string[]; jq?: string; pages?: boolean; note?: string;
+  read: Coverage; data: unknown; fields: string[]; text?: string; jq?: string; pages?: unknown[]; note?: string;
 }
 
 function view(config: Config, m: Mirror, args: string[]): Answer {
   const pr = args[0] === 'pr';
   const { values, positionals } = parseArgs({ args: args.slice(2), allowPositionals: true, options: {
-    repo: { type: 'string', short: 'R' }, json: { type: 'string' }, jq: { type: 'string', short: 'q' },
+    repo: { type: 'string', short: 'R' }, ...outputFlags,
   } });
-  if (values.jq !== undefined && !values.json) throw new Error('--jq requires --json');
   if (positionals.length !== 1) throw new Error('expected one issue or PR number');
   const [target] = positionals;
   const repo = values.repo?.toLowerCase();
   if (repo !== undefined && !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('expected --repo OWNER/REPO');
   const ref = parseTarget(config, repo && /^#?\d+$/.test(target) ? repo + '#' + target.replace('#', '') : target);
   if (repo && ref.repo !== repo) throw new Error('target and --repo disagree');
-  const fields = values.json?.split(',') ?? ['number', 'title', 'state', 'url', 'body'];
+  const fields = requestedFields(values, ['number', 'title', 'state', 'url', 'body']);
   const project = projection(fields, viewFields(pr));
   const read = new GhRead(m, config, ref.repo);
   const thread = read.thread(ref.number, pr);
@@ -49,9 +48,10 @@ export function ghRead(config: Config, args: string[], run: Run, warn: (text: st
   const answer = snapshot(config, args);
   run.dataAgeMs = answer.ageMs;
   const output = answer.jq === undefined ? answer.text ?? JSON.stringify(answer.data)
-    : filterJson(answer.jq, answer.fields!, answer.pages ? answer.data as unknown[] : [answer.data]);
+    : filterJson(answer.jq, answer.fields, answer.pages ?? [answer.data]);
   if (output !== undefined && answer.text !== '') run.write(output);
-  warn(`data ${age(answer.ageMs)} old${answer.note ? ' · ' + answer.note : ''}`);
+  const freshness = answer.ageMs === null ? 'data age unknown' : `data ${age(answer.ageMs)} old`;
+  warn(freshness + (answer.note ? ' · ' + answer.note : ''));
   if (answer.problems.length) { warn(answer.problems.join(' · ')); return 2; }
   return 0;
 }

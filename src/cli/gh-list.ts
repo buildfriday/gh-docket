@@ -3,17 +3,16 @@ import type { Config } from '../config.js';
 import type { Mirror } from '../mirror/store.js';
 import { excludedRepos } from '../mirror/ingest.js';
 import { sourceHealth, problemLines } from '../mirror/health.js';
-import { Coverage, GhRead, prListFields, projection, type Pull, type Thread } from './gh-data.js';
+import { Coverage, GhRead, outputFlags, prListFields, projection, requestedFields, type Pull, type Thread } from './gh-data.js';
 import type { Answer } from './gh-read.js';
 import { ftsQuery } from './search.js';
 
 const options = {
   repo: { type: 'string', short: 'R' }, limit: { type: 'string', short: 'L' },
-  json: { type: 'string' }, jq: { type: 'string', short: 'q' },
+  ...outputFlags,
 } as const;
 
-function limitOf(values: { limit?: string; json?: string; jq?: string }) {
-  if (values.jq !== undefined && !values.json) throw new Error('--jq requires --json');
+function limitOf(values: { limit?: string }) {
   const limit = values.limit ?? '30';
   if (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(+limit)) throw new Error('expected a positive --limit');
   return +limit;
@@ -33,7 +32,7 @@ export function prList(config: Config, m: Mirror, args: string[]): Answer {
   if (!['open', 'closed', 'merged', 'all'].includes(state)) throw new Error('unsupported --state');
   const read = new GhRead(m, config, repo);
   read.list(repo, state);
-  const fields = values.json?.split(',') ?? ['number', 'title', 'state'];
+  const fields = requestedFields(values, ['number', 'title', 'state']);
   const project = projection(fields, prListFields);
   const where = ['t.repo=?', 't.is_pr=1'];
   const params = [repo];
@@ -74,13 +73,14 @@ export function prList(config: Config, m: Mirror, args: string[]): Answer {
 
 export function searchIssues(config: Config, m: Mirror, args: string[]): Answer {
   const { values, positionals } = parseArgs({ args: args.slice(2), allowPositionals: true, options: {
-    ...options, state: { type: 'string' },
+    ...options, state: { type: 'string' }, repo: { type: 'string', short: 'R', multiple: true },
   } });
   const limit = limitOf(values);
-  const fields = values.json?.split(',') ?? ['number', 'title', 'state'];
+  const fields = requestedFields(values, ['number', 'title', 'state']);
   for (const f of fields) if (!['number', 'title', 'state', 'url'].includes(f)) throw new Error('unsupported search field: ' + f);
   const words: string[] = [];
-  let repo = values.repo?.toLowerCase(), state = values.state;
+  if (values.repo && values.repo.length > 1) throw new Error('expected one --repo');
+  let repo = values.repo?.[0].toLowerCase(), state = values.state;
   for (const arg of positionals) {
     if (arg.startsWith('repo:') && repo === undefined) repo = arg.slice(5).toLowerCase();
     else if (/^(is|state):(open|closed)$/.test(arg) && !state) state = arg.split(':')[1];

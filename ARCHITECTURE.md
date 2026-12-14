@@ -12,7 +12,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/config.ts` | Config loading and defaults. An unknown key is an error. |
 | `src/token.ts` | Reads the token from a file, an env var or a command. Never argv. |
 | `src/db.ts` | A thin wrapper over `node:sqlite`. |
-| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens and the card forms a command takes), `reads.ts` (what the card reads share), `help.ts` (every command's help, tested against dispatch, and the root task table), `gh-shaped.ts` (the one-line answer to a `gh` command typed here). |
+| `src/cli/` | One file per command, plus `fresh.ts` (sync before a read), `tokens.ts` (reader tokens and card forms), `reads.ts` (shared card reads), `help.ts` (command help and the root task table) and `gh-*.ts` (GitHub CLI reads). |
 | `src/mirror/store.ts` | Schema, migrations, the writer and reader connections. |
 | `src/mirror/sync.ts` | One collector pass: the order of everything below. |
 | `src/mirror/github.ts` | The GitHub client: quota floor, back-off, the reader check, the mutation guard. |
@@ -110,6 +110,14 @@ Every read request goes through `GitHub` (`github.ts`):
 - `list` selects the cards matching every filter in one query, then prints them as `cards` does. Whether the list is whole rests on different sources per filter, each checked as owed's coverage checks it: the issues feed always; the open seed for open cards; for closed cards the issues backfill, or with `--milestone` the milestone seed (it lists every thread with a milestone, whatever its age); the milestone seed for `--milestone`; the board for `--status`, plus any card in a matching column the mirror doesn't hold.
 - `comment` prints one stored comment's body exactly as stored, by id (conversation comments, then review comments) or by the anchor of a GitHub URL. It never syncs and is as current as its feed. `--refresh` GETs that one comment under the writer lock and stores it through the feeds' upserts; a 404 can mean "not readable with this token", so it never removes the stored copy.
 - `search` uses the FTS index. `sql` runs one read-only `SELECT`. `status` prints every source. `stats` summarizes the usage log.
+
+### GitHub CLI compatibility
+
+`gh-shaped.ts` routes the supported read forms before native flag parsing because gh's `--json` consumes a field list. `gh-read.ts` reads one snapshot without triggering sync and closes it before filtering. `gh-data.ts` tracks the sources each projection relies on. Listing closed threads needs history, and a branch filter also needs detail for rows it might exclude. Diagnostics stay on stderr so scripts receive bare JSON. The fallback command is never invoked automatically.
+
+`gh-jq.ts` uses PATH jq with no shell so the CLI keeps zero runtime packages. gh uses gojq. Only static selectors and a subset of expressions can be checked here. A missing key would otherwise silently yield null, so the check uses the available paths even for empty arrays and refuses dynamic lookups. `gh-api.ts` keeps page boundaries for filtering and slurping.
+
+For a **manual live comparison**, build first and run `node scripts/compare-gh.mjs acme/widgets issue:42 pr:43` with approved targets. This spends GitHub quota through gh. Each target compares a view with the local bundle. `--rest` adds two paginated GETs per target. Only the mirrored fields are compared, with label and assignee order ignored. Differences are reported by JSON path. The test suite never runs this script.
 
 ## owed
 

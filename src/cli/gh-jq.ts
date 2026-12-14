@@ -6,7 +6,7 @@ const children: Record<string, string[]> = {
   head: ['ref', 'sha'], base: ['ref'], milestone: ['number', 'title'], pull_request: ['merged_at', 'html_url'],
   projectItems: ['status', 'status.name'], type: ['name'], issueType: ['name'],
   comments: ['author', 'author.login', 'body', 'createdAt', 'url'],
-  reviews: ['id', 'author', 'author.login', 'body', 'submittedAt', 'state', 'commit', 'commit.oid', 'url'],
+  reviews: ['id', 'author', 'author.login', 'body', 'submittedAt', 'state', 'commit', 'commit.oid'],
   reviewRequests: ['__typename', 'login', 'slug'],
   closingIssuesReferences: ['number', 'url', 'repository', 'repository.name', 'repository.owner', 'repository.owner.login'],
 };
@@ -36,6 +36,8 @@ function checkSelectors(expr: string, fields: string[]) {
         continue;
       }
       if (token.startsWith('.')) {
+        // A selector on a computed value need not have the original input's shape.
+        if ([')', ']', '}'].includes(tokens[i - 2])) unsupported();
         result = scope;
         if (token !== '.') result = property(result, token.slice(1));
         while (i < tokens.length) {

@@ -43,7 +43,26 @@ The collector and every read use a client that sends GET requests and GraphQL qu
 | `gh-docket sync` / `gh-docket backfill` | Keep the mirror current / walk older history. |
 | `gh-docket status` / `gh-docket stats` | Every source's freshness and errors / what commands cost. |
 
-A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` is a table of what you might want and the command for it, and `gh-docket CMD --help` shows one command with every flag. A `gh` command typed in its place (`issue view N`, `pr view N`, `issue comment N`, `api …/comments/ID`) gets one line naming the command that answers it, or saying the mirror doesn't hold it and to use `gh`. Every read says how old its data is, and every read exits `0` current and complete, `2` answered but stale or incomplete (the output says what), or `1` error. A write prints one JSON object and exits `0` done, `2` refused before sending, `4` sent but not verified, or `1` error ([writes](docs/writes.md)).
+A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or a GitHub issue or pull request URL. `gh-docket --help` lists tasks and commands. `gh-docket CMD --help` shows one command with its flags. Reads exit `0` when current and complete, `2` when stale or incomplete, or `1` on error. A write prints one JSON object and exits `0` done, `2` refused before sending, `4` sent but unverified, or `1` error ([writes](docs/writes.md)).
+
+## GitHub CLI reads
+
+Use the same commands under an installed alias such as `ghx`. These forms read one local snapshot and never sync. Age, missing sources and a suggested `gh` command go to stderr. Check the exit code before using stdout. An unsupported field or flag exits 2 without JSON. Stale reads can still produce JSON with exit 2.
+
+```sh
+gh-docket issue view 42 -R acme/widgets --json title,labels,comments,projectItems
+gh-docket pr view 43 --json headRefOid,baseRefName,reviewDecision
+gh-docket api repos/acme/widgets/issues/42/comments --paginate --jq '.[] | .user.login'
+gh-docket api repos/acme/widgets/pulls/43/comments --paginate --slurp
+gh-docket pr list --state open --base main --json number,title,headRefName
+gh-docket search issues "slow build" --repo acme/widgets --json number,title,state
+```
+
+- **View** uses `--repo` or `defaultRepo`. Without `--json` it prints the title, state, URL and body. See `gh-docket pr --help` for the supported fields. Use `gh` for files, diff statistics, mergeability, checks and editor metadata.
+- **Nested objects** carry the fields the mirror stores. Labels have names, assignees have logins, and project items have `status.name` for the configured board only. The mirror lacks project titles, label colors and conversation comment node IDs. Use the REST form for numeric comment IDs. Issue type names are available on schema 6 rows, with uncertain older rows flagged.
+- **REST** supports `repos/OWNER/REPO/{issues|pulls}/N` and their `/comments` lists. The issues path includes PR conversations. The pulls path returns inline review comments. The mirror combines current and original line numbers, so neither is returned. Lists default to 30 rows. Use `?page=2&per_page=50` or `--paginate` for all pages (100 per page by default). Add `--slurp` to preserve page boundaries.
+- **Filtering** uses an optional `jq` on PATH. Static selectors, simple pipelines, object projections, `map` and `select` work. Unsupported expressions and missing fields exit 2, even on empty pages. With `--paginate`, jq sees each page separately. Use an external pipe for complex transforms or to filter the combined `--slurp` result.
+- **PR list** defaults to the newest 30 open PRs. It supports scalar view fields and milestone. **Issue search** uses local full-text ranking over titles and bodies in mirrored repos. Matching and order can differ from GitHub. Narrow with `--repo` and `--state`. Both take `--limit`. The native `search TEXT` also searches comments and reviews.
 
 ## Quick start
 

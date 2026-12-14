@@ -87,8 +87,8 @@ export function api(config: Config, m: Mirror, args: string[]): Answer {
   const fields = ['id', 'user', 'body', 'created_at', 'updated_at', 'html_url', 'url', ...(pull
     ? ['pull_request_url', 'pull_request_review_id', 'path', 'commit_id', 'original_commit_id', 'in_reply_to_id']
     : ['issue_url'])];
-  if (!slurp && jq === undefined) return { read, data };
+  if (!slurp && jq === undefined) return { read, data, fields };
   const pages = [];
   for (let i = 0; i < data.length || i === 0; i += size) pages.push(data.slice(i, i + size));
-  return { read, data: pages, jq, fields, pages: true };
+  return { read, data: pages, jq, fields, pages };
 }

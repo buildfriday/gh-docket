@@ -6,7 +6,7 @@ import { status } from './cli/status.js';
 import { syncPass } from './mirror/sync.js';
 import type { SyncReport } from './mirror/sync.js';
 import { COMMANDS, helpFor, rootHelp, invokedName, ghHelp } from './cli/help.js';
-import { fallback, ghShaped, isGhRead } from './cli/gh-shaped.js';
+import { fallback, ghShaped, isGhRead, unsupportedRead } from './cli/gh-shaped.js';
 
 const isWriteVerb = (cmd: string): cmd is 'ack' | 'reply' | 'post' => cmd === 'ack' || cmd === 'reply' || cmd === 'post';
 
@@ -137,7 +137,10 @@ export async function main(args: string[], write = (text: string) => { process.s
     write(named ? helpFor(named, invokedName()) : rootHelp(invokedName()));
     return 0;
   }
-  // A gh command typed here gets the one line that says what answers it, and needs no config to say so.
+  if (unsupportedRead(args)) {
+    warn(`${invokedName()}: unsupported read. Use ${fallback(args)}`);
+    return 2;
+  }
   const shaped = !compat && ghShaped(args, invokedName());
   if (shaped) { write(shaped); return 1; }
   const started = performance.now();

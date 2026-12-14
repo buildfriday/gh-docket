@@ -37,19 +37,15 @@ it('answers --help with a task table of 25 lines at most, a row for every comman
   expect((await run(['--help'])).lines[0]).toMatch(/^gh-docket: /);
 });
 
-it('answers a gh command with one line naming the command that answers it, or saying gh holds it, and exit 1', async () => {
+it('redirects gh writes without running them', async () => {
   process.env.GH_DOCKET_NAME = 'ghx';
   const expected: Array<[string[], string]> = [
-    [['issue', 'list', '--state', 'open'], 'ghx: use "ghx list"'],
     [['issue', 'comment', '5', '--body', 'hi'], 'ghx: use "ghx post 5 --body FILE"'],
     [['api', '-X', 'POST', 'repos/o/r/issues/5/comments', '-f', 'body=hi'], 'ghx: use "ghx post o/r#5 --body FILE"'],
     [['api', '-X', 'PATCH', 'repos/o/r/issues/comments/9', '-f', 'body=x'], 'ghx: ghx doesn\'t do this; use "gh api'],
     [['api', 'repos/o/r/issues/comments/9', '-f', 'body=x'], 'ghx: ghx doesn\'t do this; use "gh api'],
     [['api', '--method', 'DELETE', 'repos/o/r/issues/comments/9'], 'ghx: ghx doesn\'t do this; use "gh api'],
     [['pr', 'close', '5'], 'ghx: ghx doesn\'t do this; use "gh pr close 5"'],
-    [['pr', 'checks', '5'], 'ghx: the mirror doesn\'t hold this; use "gh pr checks 5"'],
-    [['pr', 'diff', '5'], 'ghx: the mirror doesn\'t hold this; use "gh pr diff 5"'],
-    [['run', 'view', '123'], 'ghx: the mirror doesn\'t hold this; use "gh run view 123"'],
   ];
   for (const [args, line] of expected) {
     const r = await run(args);

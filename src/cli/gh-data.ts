@@ -21,7 +21,7 @@ export interface Comment {
 }
 interface Review {
   node_id: string; author: string | null; state: string; body: string; submitted_at: string;
-  commit_oid: string | null; html_url: string;
+  commit_oid: string | null;
 }
 
 /** Track the dependencies of this projection only. A stale board doesn't affect --json title. */
@@ -100,14 +100,16 @@ export class GhRead extends Coverage {
   reviews(t: Thread, p: Pull) {
     const rows = this.m.all<Review>('SELECT * FROM review WHERE repo=? AND number=? ORDER BY submitted_at,id', this.repo, t.number);
     if (p.reviews_total !== rows.length) this.problems.push(`incomplete reviews for #${t.number}`);
+    // gh's review query omits the URL even though its conversation comment query includes it.
     return rows.map(r => ({ id: r.node_id, author: actor(r.author), body: r.body, submittedAt: r.submitted_at,
-      state: r.state, url: r.html_url, commit: { oid: r.commit_oid ?? '' } }));
+      state: r.state, commit: { oid: r.commit_oid ?? '' } }));
   }
   requests(t: Thread) {
     const rows = this.m.all<{ reviewer: string }>('SELECT reviewer FROM review_request WHERE repo=? AND number=?', this.repo, t.number);
     if (rows.length >= 100) this.problems.push(`reviewRequests may be capped for #${t.number}`);
-    return rows.map(({ reviewer }) => reviewer.startsWith('team:')
-      ? { __typename: 'Team', slug: reviewer.slice(5) } : { __typename: 'User', login: reviewer });
+    const owner = this.repo.split('/')[0];
+    return rows.filter(r => !r.reviewer.endsWith('[bot]')).map(({ reviewer }) => reviewer.startsWith('team:')
+      ? { __typename: 'Team', slug: owner + '/' + reviewer.slice(5) } : { __typename: 'User', login: reviewer });
   }
   closing(t: Thread) {
     const rows = this.m.all<{ repo: string; number: number }>(
@@ -129,6 +131,15 @@ function author(t: Thread) {
 }
 
 type Field = (t: Thread, read: GhRead, detail: () => Pull) => unknown;
+export const outputFlags = {
+  json: { type: 'string', multiple: true }, jq: { type: 'string', short: 'q' },
+} as const;
+
+export function requestedFields(values: { json?: string[]; jq?: string }, defaults: string[]) {
+  if (values.jq !== undefined && !values.json) throw new Error('--jq requires --json');
+  return values.json ? [...new Set(values.json.flatMap(group => group.split(',')))] : defaults;
+}
+
 const shared: Record<string, Field> = {
   number: (t: Thread) => t.number, title: (t: Thread) => t.title, body: (t: Thread) => t.body ?? '',
   state, closed: (t: Thread) => t.state === 'closed', author, url: (t: Thread) => t.html_url,

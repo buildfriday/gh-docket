@@ -78,11 +78,13 @@ it('uses MERGED, node ids and nested review commits for PR JSON', async () => {
   pull(true);
   m.run("UPDATE pull SET reviews_total=1");
   m.run("INSERT INTO review VALUES (1,'R1',?,2,'dev-a','User','APPROVED','ok','abc',?,'url',1)", repo, at);
-  const r = await read('pr', 'view', '2', '--json', 'state,id,headRefOid,headRefName,baseRefName,isDraft,mergedAt,reviewDecision,reviews');
+  m.run("INSERT INTO review_request VALUES (?,2,'team:maintainers',NULL)", repo);
+  const r = await read('pr', 'view', '2', '--json', 'state,id,headRefOid,headRefName,baseRefName,isDraft,mergedAt,reviewDecision,reviews,reviewRequests');
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out)).toEqual({ state: 'MERGED', id: 'P2', headRefOid: 'abc', headRefName: 'topic',
-    baseRefName: 'main', isDraft: false, mergedAt: at, reviewDecision: '', reviews: [
-      { id: 'R1', state: 'APPROVED', body: 'ok', author: { login: 'dev-a' }, submittedAt: at, commit: { oid: 'abc' }, url: 'url' },
+    baseRefName: 'main', isDraft: false, mergedAt: at, reviewDecision: '',
+    reviewRequests: [{ __typename: 'Team', slug: 'acme/maintainers' }], reviews: [
+      { id: 'R1', state: 'APPROVED', body: 'ok', author: { login: 'dev-a' }, submittedAt: at, commit: { oid: 'abc' } },
     ] });
   expect(r.err).toMatch(/data .* old/);
 });
@@ -100,6 +102,7 @@ it('refuses a missing field, wrong kind, repo or detail without passing partial 
   }
   expect((await read('issue', 'view', '1', '--repo=acme/other', '--json', 'title')).code).toBe(2);
   expect((await read('pr', 'view', '2', '--json', 'title')).code).toBe(0);
+  expect((await read('pr', 'view', '2', '--json', 'files', '--json', 'title')).code).toBe(2);
   expect((await read('issue', 'view', '1')).out).toContain('Thread 1');
 });
 
@@ -169,6 +172,17 @@ it('refuses unsupported options and fields, including jq selectors on empty page
   expect((await read('api', issues + '?unknown=1')).code).toBe(2);
   expect((await read('api', pulls + '/files')).code).toBe(2);
   expect((await read('issue', 'view', '1', '--json', 'author', '-q', '.author.name')).err).toContain('name');
+});
+
+it('returns unsupported gh reads to gh on stderr without echoing headers or GraphQL input', async () => {
+  for (const args of [['pr', 'diff', '3'], ['run', 'view', '5'], ['issue', 'list'], ['api', 'graphql', '-f', 'query=private'],
+    ['api', '--header', 'Authorization: private', issues]]) {
+    const r = await read(...args);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe('');
+    expect(r.err).toContain('gh ' + args[0]);
+    expect(r.err).not.toContain('private');
+  }
 });
 
 it.skipIf(spawnSync('jq', ['--version']).status !== 0)('runs jq once over separate pages and keeps raw strings and empty streams', async () => {

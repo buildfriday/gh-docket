@@ -289,14 +289,14 @@ export function ghHelp(name: string): string {
     'Search ranks titles and bodies locally across mirrored repos. List and search accept --repo (-R),',
     '--limit (-L, default 30), --json FIELDS and --jq EXPR.',
     `${name} api [-X GET] repos/OWNER/REPO/{issues|pulls}/N[/comments] [--paginate [--slurp]]`,
-    'REST returns mirrored fields only. Use page and per_page in the URL or --paginate for all pages.',
+    'REST accepts --method GET only. Use page and per_page in the URL or --paginate for all pages.',
     '--slurp preserves page boundaries. --jq EXPR (-q) uses jq on PATH per page or on --json output.',
     'Use static field paths. Dynamic selectors and --slurp with --jq are refused.',
     'Use --repo (-R) or defaultRepo. Without --json, view prints the title, state, URL and body.',
     'Comma-separated fields include number,title,state,body,url,author,labels,assignees,comments,projectItems,',
     'createdAt,updatedAt,closed,closedAt,milestone and issue stateReason,issueType. PRs also have id,headRefName,',
     'headRefOid,baseRefName,isDraft,mergedAt,reviewDecision,reviews,reviewRequests,closingIssuesReferences.',
-    'Nested objects include mirrored fields only. projectItems covers the configured board.',
+    'REST and nested objects include mirrored fields only. projectItems covers the configured board.',
     'Mirror only. Age on stderr. Exit 2 with a gh command for unsupported, incomplete or stale reads.',
   ].join('\n');
 }
