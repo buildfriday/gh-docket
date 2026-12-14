@@ -135,6 +135,19 @@ it('keeps the REST issue id separate from the pull id and returns REST state and
   expect(pr).not.toHaveProperty('id');
 });
 
+it('does not substitute the issue creation time for the PR creation time', async () => {
+  pull();
+  const issueRow = await read('api', 'repos/' + repo + '/issues/2');
+  expect(JSON.parse(issueRow.out).created_at).toBe('2026-01-01T00:00:00Z');
+  expect(JSON.parse((await read('api', pulls)).out)).not.toHaveProperty('created_at');
+  for (const args of [['pr', 'view', '2'], ['pr', 'list']]) {
+    const r = await read(...args, '--json', 'number,createdAt');
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('createdAt');
+    expect(r.out).toBe('');
+  }
+});
+
 it('pages by ascending comment id, combining pages unless --slurp is given', async () => {
   for (const id of [3, 1, 2]) comment(id);
   const endpoint = issues + '/comments?per_page=2';
@@ -152,11 +165,17 @@ it('uses the review comment feed, even for a PR reconciled for conversation comm
   m.run('UPDATE thread SET reconciled_at=?', at);
   comment(44, 2);
   upsertReviewComment(m, repo, { id: 55, pull_request_url: '/pulls/2', pull_request_review_id: 6,
+    commit_id: 'old-head', original_commit_id: 'original',
     body: 'fix', created_at: at, updated_at: at, path: 'a.ts', line: null, original_line: 9, in_reply_to_id: 54, html_url: 'url' });
   const r = await read('api', pulls + '/comments');
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out)).toMatchObject([{ id: 55, pull_request_review_id: 6, in_reply_to_id: 54, path: 'a.ts' }]);
   expect(JSON.parse(r.out)[0]).not.toHaveProperty('line');
+  expect(JSON.parse(r.out)[0].original_commit_id).toBe('original');
+  expect(JSON.parse(r.out)[0]).not.toHaveProperty('commit_id');
+  const moved = await read('api', pulls + '/comments', '--jq', '.[].commit_id');
+  expect(moved.code).toBe(2);
+  expect(moved.err).toContain('commit_id');
   m.run("UPDATE source SET done=0 WHERE key LIKE 'review_comments-backfill:%'");
   expect((await read('api', pulls + '/comments')).err).toContain('review_comments-backfill');
 });

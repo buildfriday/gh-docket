@@ -6,19 +6,19 @@ import type { Answer } from './gh-read.js';
 import { invokedName } from './help.js';
 
 interface ReviewComment extends Comment {
-  review_id: number; in_reply_to: number | null; path: string; commit_id: string; original_commit_id: string;
+  review_id: number; in_reply_to: number | null; path: string; original_commit_id: string;
 }
 const user = (r: Thread | Comment) => r.author ? { login: r.author, type: r.author_type } : null;
 
 function resource(read: GhRead, t: Thread, pull: boolean, url: string) {
   const common = {
     number: t.number, url, html_url: t.html_url, title: t.title, body: t.body, state: t.state, user: user(t),
-    created_at: t.created_at, updated_at: t.updated_at, closed_at: t.closed_at, comments: t.comments,
+    updated_at: t.updated_at, closed_at: t.closed_at, comments: t.comments,
     labels: read.labels(t), assignees: read.assignees(t), milestone: read.milestone(t),
   };
   // The issues feed supplies the issue id even for PRs. It isn't the numeric pull id.
   if (!pull) return {
-    ...common, id: t.id, state_reason: t.state_reason,
+    ...common, id: t.id, state_reason: t.state_reason, created_at: t.created_at,
     ...(t.is_pr ? { pull_request: { merged_at: t.merged_at, html_url: t.html_url } } : {}),
     ...(t.issue_type ? { type: { name: t.issue_type } } : {}),
   };
@@ -43,9 +43,10 @@ function restComment(c: Comment | ReviewComment, root: string, url: string) {
     url: root + '/comments/' + c.id,
   };
   if (!('review_id' in c)) return { ...common, issue_url: url };
-  // Ingest coalesces line and original_line, so neither exact REST value can be recovered.
+  // GitHub can remap commit_id without advancing updated_at, so even a caught-up feed can hold
+  // the previous commit. Only the original is stable. Ingest also coalesces line and original_line.
   return { ...common, pull_request_url: url, pull_request_review_id: c.review_id, path: c.path,
-    commit_id: c.commit_id, original_commit_id: c.original_commit_id,
+    original_commit_id: c.original_commit_id,
     ...(c.in_reply_to === null ? {} : { in_reply_to_id: c.in_reply_to }) };
 }
 
@@ -85,7 +86,7 @@ export function api(config: Config, m: Mirror, args: string[]): Answer {
   const rows = pull ? reviewComments(read, t) : read.comments(t);
   const data = rows.slice(start, paginate ? undefined : start + size).map(c => restComment(c, root, url));
   const fields = ['id', 'user', 'body', 'created_at', 'updated_at', 'html_url', 'url', ...(pull
-    ? ['pull_request_url', 'pull_request_review_id', 'path', 'commit_id', 'original_commit_id', 'in_reply_to_id']
+    ? ['pull_request_url', 'pull_request_review_id', 'path', 'original_commit_id', 'in_reply_to_id']
     : ['issue_url'])];
   if (!slurp && jq === undefined) return { read, data, fields };
   const pages = [];

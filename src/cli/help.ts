@@ -294,7 +294,7 @@ export function ghHelp(name: string): string {
     'Use static field paths. Dynamic selectors and --slurp with --jq are refused.',
     'Use --repo (-R) or defaultRepo. Without --json, view prints the title, state, URL and body.',
     'Comma-separated fields include number,title,state,body,url,author,labels,assignees,comments,projectItems,',
-    'createdAt,updatedAt,closed,closedAt,milestone and issue stateReason,issueType. PRs also have id,headRefName,',
+    'updatedAt,closed,closedAt,milestone and issue createdAt,stateReason,issueType. PRs also have id,headRefName,',
     'headRefOid,baseRefName,isDraft,mergedAt,reviewDecision,reviews,reviewRequests,closingIssuesReferences.',
     'REST and nested objects include mirrored fields only. projectItems covers the configured board.',
     'Mirror only. Age on stderr. Exit 2 with a gh command for unsupported, incomplete or stale reads.',

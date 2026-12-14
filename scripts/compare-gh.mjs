@@ -18,17 +18,17 @@ const keys = names => Object.fromEntries(names.split(' ').map(k => [k, true]));
 const login = keys('login');
 const tags = { labels: keys('name'), assignees: login, milestone: keys('number title') };
 const common = {
-  ...keys('number title body state closed createdAt updatedAt closedAt url'), ...tags,
+  ...keys('number title body state closed updatedAt closedAt url'), ...tags,
   author: keys('login is_bot'), projectItems: { status: keys('name') },
   comments: { ...keys('body createdAt url'), author: login },
 };
-const issue = { ...common, stateReason: true, issueType: keys('name') };
+const issue = { ...common, createdAt: true, stateReason: true, issueType: keys('name') };
 const pull = {
   ...common, ...keys('id headRefName headRefOid baseRefName isDraft mergedAt reviewDecision'),
   reviews: { ...keys('id state body submittedAt'), author: login, commit: keys('oid') },
 };
 const user = keys('login type');
-const resource = { ...keys('number title body state url html_url created_at updated_at closed_at comments'), user, ...tags };
+const resource = { ...keys('number title body state url html_url updated_at closed_at comments'), user, ...tags };
 const comment = { ...keys('id body url html_url created_at updated_at'), user };
 
 function* commands() {
@@ -41,9 +41,9 @@ function* commands() {
     const path = `repos/${repo}/${pr ? 'pulls' : 'issues'}/${n}`;
     yield [target + ' REST', ['api', path, '--paginate'], pr
       ? { ...resource, ...keys('node_id draft merged merged_at'), head: keys('ref sha'), base: keys('ref') }
-      : { ...resource, ...keys('id state_reason') }];
+      : { ...resource, ...keys('id created_at state_reason') }];
     yield [target + ' comments', ['api', path + '/comments', '--paginate', '--slurp'], pr
-      ? { ...comment, ...keys('pull_request_url pull_request_review_id path commit_id original_commit_id in_reply_to_id') }
+      ? { ...comment, ...keys('pull_request_url pull_request_review_id path original_commit_id in_reply_to_id') }
       : { ...comment, issue_url: true }];
   }
 }

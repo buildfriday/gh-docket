@@ -143,7 +143,7 @@ export function requestedFields(values: { json?: string[]; jq?: string }, defaul
 const shared: Record<string, Field> = {
   number: (t: Thread) => t.number, title: (t: Thread) => t.title, body: (t: Thread) => t.body ?? '',
   state, closed: (t: Thread) => t.state === 'closed', author, url: (t: Thread) => t.html_url,
-  createdAt: (t: Thread) => t.created_at, updatedAt: (t: Thread) => t.updated_at, closedAt: (t: Thread) => t.closed_at,
+  updatedAt: (t: Thread) => t.updated_at, closedAt: (t: Thread) => t.closed_at,
   milestone: (t: Thread, read: GhRead) => read.milestone(t),
 };
 const prFields: Record<string, Field> = {
@@ -160,7 +160,13 @@ export const prListFields = { ...shared, ...prFields };
 export function viewFields(pr: boolean): Record<string, Field> {
   return {
     ...shared,
-    ...(pr ? prFields : { stateReason: (t: Thread) => t.state_reason?.toUpperCase() ?? '',
+    ...(pr ? prFields : {
+      // An issue and its PR can be created in different seconds. Only the issues feed supplies this column.
+      createdAt: (t: Thread) => {
+        if (t.is_pr) throw new Error('PR createdAt is not mirrored');
+        return t.created_at;
+      },
+      stateReason: (t: Thread) => t.state_reason?.toUpperCase() ?? '',
       issueType: (t: Thread, read: GhRead) => read.issueType(t) }),
     labels: (t, read) => read.labels(t), assignees: (t, read) => read.assignees(t),
     comments: (t, read) => read.comments(t).map(c => ({
