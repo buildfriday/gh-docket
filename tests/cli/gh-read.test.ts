@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { loadConfig, setConfig } from '../../src/config.js';
 import { main } from '../../src/main.js';
 import { Mirror } from '../../src/mirror/store.js';
-import { upsertThread, upsertComment } from '../../src/mirror/ingest.js';
+import { upsertThread, upsertComment, upsertReviewComment } from '../../src/mirror/ingest.js';
 import { issue } from '../mirror/fake-github.js';
 
 const repo = 'acme/widgets';
@@ -113,4 +114,81 @@ it('checks the exact feeds read even when the requested array is empty', async (
   expect(JSON.parse(r.out)).toEqual({ comments: [] });
   m.run("UPDATE source SET caught_up_at=? WHERE key LIKE 'issues:%'", at);
   expect((await read('issue', 'view', '1', '--json', 'state')).err).toContain('stale: issues:' + repo);
+});
+
+// docs.github.com/en/rest/{issues,pulls}/{issues,pulls,comments} and cli/cli pkg/cmd/api/api.go.
+const issues = 'repos/' + repo + '/issues/1', pulls = 'repos/' + repo + '/pulls/2';
+it('keeps the REST issue id separate from the pull id and returns REST state and refs', async () => {
+  pull(true);
+  const issueResult = await read('api', '-X', 'GET', '/' + issues, '--paginate');
+  expect(issueResult.code).toBe(0);
+  expect(JSON.parse(issueResult.out)).toMatchObject({ state: 'open', id: 11, user: { login: 'someone' }, labels: [] });
+  const result = await read('api', 'https://api.github.com/' + pulls);
+  expect(result.code).toBe(0);
+  const pr = JSON.parse(result.out);
+  expect(pr).toMatchObject({ state: 'closed', merged: true, merged_at: at, draft: false,
+    node_id: 'P2', head: { ref: 'topic', sha: 'abc' }, base: { ref: 'main' } });
+  expect(pr).not.toHaveProperty('id');
+});
+
+it('pages by ascending comment id, combining pages unless --slurp is given', async () => {
+  for (const id of [3, 1, 2]) comment(id);
+  const endpoint = issues + '/comments?per_page=2';
+  const page = await read('api', '--paginate', endpoint, '--slurp');
+  expect(page.code).toBe(0);
+  expect(JSON.parse(page.out)).toMatchObject([[{ id: 1, user: { login: 'helper[bot]' } }, { id: 2 }], [{ id: 3 }]]);
+  expect(JSON.parse((await read('api', endpoint + '&page=2')).out)).toMatchObject([{ id: 3 }]);
+  expect(JSON.parse((await read('api', endpoint, '--paginate')).out)).toHaveLength(3);
+  m.run("DELETE FROM source WHERE key LIKE 'comments-backfill:%'");
+  expect((await read('api', endpoint)).err).toContain('comments-backfill');
+});
+
+it('uses the review comment feed, even for a PR reconciled for conversation comments', async () => {
+  pull();
+  m.run('UPDATE thread SET reconciled_at=?', at);
+  comment(44, 2);
+  upsertReviewComment(m, repo, { id: 55, pull_request_url: '/pulls/2', pull_request_review_id: 6,
+    body: 'fix', created_at: at, updated_at: at, path: 'a.ts', line: null, original_line: 9, in_reply_to_id: 54, html_url: 'url' });
+  const r = await read('api', pulls + '/comments');
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toMatchObject([{ id: 55, pull_request_review_id: 6, in_reply_to_id: 54, path: 'a.ts' }]);
+  expect(JSON.parse(r.out)[0]).not.toHaveProperty('line');
+  m.run("UPDATE source SET done=0 WHERE key LIKE 'review_comments-backfill:%'");
+  expect((await read('api', pulls + '/comments')).err).toContain('review_comments-backfill');
+});
+
+it('refuses unsupported options and fields, including jq selectors on empty pages', async () => {
+  for (const flags of [['--slurp'], ['--paginate', '--slurp', '--jq', '.'], ['--jq', '.[].user.id'],
+    ['--jq', '.[] | {body, reactions}'], ['--jq', '.[0]["reactions"]'], ['--jq', 'map(.diff_hunk)']]) {
+    const r = await read('api', issues + '/comments', ...flags);
+    expect(r.code).toBe(2);
+    expect(r.out).toBe('');
+    expect(r.err).toContain('gh api ' + issues);
+  }
+  expect((await read('api', issues + '?unknown=1')).code).toBe(2);
+  expect((await read('api', pulls + '/files')).code).toBe(2);
+  expect((await read('issue', 'view', '1', '--json', 'author', '-q', '.author.name')).err).toContain('name');
+});
+
+it.skipIf(spawnSync('jq', ['--version']).status !== 0)('runs jq once over separate pages and keeps raw strings and empty streams', async () => {
+  comment(1); comment(2); comment(3);
+  const r = await read('api', issues + '/comments?per_page=2', '--paginate', '-q', 'length');
+  expect(r.code).toBe(0);
+  expect(r.out).toBe('2\n1');
+  const q = await read('api', issues + '/comments', '--jq', '.[] | select(.id == 2) | {id, who: .user.login}');
+  expect(JSON.parse(q.out)).toEqual({ id: 2, who: 'helper[bot]' });
+  expect((await read('api', issues + '/comments', '-q', '.[0] | "\\(.user.login) \\(.body)"')).out)
+    .toBe('helper[bot] <!--keep-->\r\ntext');
+  expect((await read('issue', 'view', '1', '--json', 'author', '--jq=.author.login')).out).toBe('someone');
+  expect((await read('issue', 'view', '1', '--json', 'labels', '--jq', '.labels[].name')).code).toBe(0);
+});
+
+it('explains how to get the unfiltered data without jq on PATH', async () => {
+  vi.stubEnv('PATH', dir);
+  try {
+    const r = await read('api', issues, '--jq', '.title');
+    expect(r.code).toBe(2);
+    expect(r.err).toContain('PATH');
+    expect(r.err).toContain('| jq');
+  } finally { vi.unstubAllEnvs(); }
 });

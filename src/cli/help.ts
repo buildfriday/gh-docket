@@ -283,6 +283,10 @@ export function ghHelp(name: string): string {
   return [
     `${name} issue view N [-R OWNER/REPO] [--json FIELDS]`,
     `${name} pr view N [-R OWNER/REPO] [--json FIELDS]`,
+    `${name} api [-X GET] repos/OWNER/REPO/{issues|pulls}/N[/comments] [--paginate [--slurp]]`,
+    'REST returns mirrored fields only. Use page and per_page in the URL or --paginate for all pages.',
+    '--slurp preserves page boundaries. --jq EXPR (-q) uses jq on PATH per page or on --json output.',
+    'Use static field paths. Dynamic selectors and --slurp with --jq are refused.',
     'Use --repo (-R) or defaultRepo. Without --json, view prints the title, state, URL and body.',
     'Comma-separated fields include number,title,state,body,url,author,labels,assignees,comments,projectItems,',
     'createdAt,updatedAt,closed,closedAt,milestone and issue stateReason,issueType. PRs also have id,headRefName,',

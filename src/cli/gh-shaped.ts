@@ -1,8 +1,20 @@
-export function isGhRead([cmd, sub]: string[]): boolean {
+function apiWrite(args: string[]) {
+  const method = args.find((a, i) => args[i - 1] === '-X' || args[i - 1] === '--method')
+    ?? args.find(a => a.startsWith('--method='))?.slice(9) ?? args.find(a => /^-X./.test(a))?.slice(2);
+  return method ? method.toUpperCase() !== 'GET' : args.some(a => /^(?:-[fF]|--(?:field|raw-field|input)(?:=|$))/.test(a));
+}
+
+export function isGhRead(args: string[]): boolean {
+  const [cmd, sub] = args;
+  if (cmd === 'api') return !apiWrite(args);
   return (cmd === 'issue' || cmd === 'pr') && sub === 'view';
 }
 
 export function fallback(args: string[]) {
+  // Never replay header or form values in diagnostics.
+  if (args[0] === 'api' && args.some(a => /^(?:-[HfF]|--(?:header|field|raw-field|input)(?:=|$))/.test(a))) {
+    return 'gh api ' + (args.find(a => /^\/?repos\//.test(a))?.split('?')[0] ?? 'ENDPOINT') + ' (with your original options)';
+  }
   const quote = (s: string) => /^[\w.,=/:-]+$/.test(s) ? s : "'" + s.replaceAll("'", "''") + "'";
   return 'gh ' + args.map(quote).join(' ');
 }
@@ -24,7 +36,7 @@ export function ghShaped(args: string[], name: string): string | null {
   }
   const use = (command: string) => `${name}: use "${name} ${command}" (that was gh's syntax)`;
   const gh = `${name}: the mirror doesn't hold this; use "gh ${args.join(' ')}"`;
-  const notOurs = `${name}: ${name} doesn't do this; use "gh ${args.join(' ')}"`;
+  const notOurs = `${name}: ${name} doesn't do this; use "${fallback(args)}"`;
   const target = () => {
     const t = words.slice(1).find(w => TARGET.test(w));
     if (!t) return 'N';
@@ -41,22 +53,11 @@ export function ghShaped(args: string[], name: string): string | null {
   if (cmd === 'run') return gh;
   if (cmd === 'search' && (sub === 'issues' || sub === 'prs')) return use(`search ${words.slice(1).join(' ') || 'TEXT'}`);
   if (cmd === 'api') {
-    // A method other than GET, or a field (which makes gh POST), is a write: never a read's answer.
-    const method = args.find((a, i) => args[i - 1] === '-X' || args[i - 1] === '--method') ?? args.find(a => a.startsWith('--method='))?.slice(9);
-    const writes = (method ? method.toUpperCase() !== 'GET' : false)
-      || args.some(a => /^(?:-[fF]|--field|--raw-field|--input)(?:=|$)/.test(a));
     // The endpoint, wherever it sits among values of flags like -X GET or --jq.
     const endpoint = words.find(w => /^(?:\/?repos\/|https:\/\/api\.github\.com\/)/i.test(w)) ?? '';
     const path = endpoint.replace(/^https:\/\/api\.github\.com\//i, '').replace(/^\//, '').replace(/\?.*$/, '');
-    if (writes) {
-      const onThread = path.match(/^repos\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/comments$/i);
-      return onThread ? use(`post ${onThread[1]}#${onThread[2]} --body FILE`) : notOurs;
-    }
-    const comment = path.match(/^repos\/[\w.-]+\/[\w.-]+\/(?:issues|pulls)\/comments\/(\d+)$/i);
-    if (comment) return use(`comment ${comment[1]}`);
-    const thread = path.match(/^repos\/([\w.-]+\/[\w.-]+)\/(?:issues|pulls)\/(\d+)$/i);
-    if (thread) return use(`card ${thread[1]}#${thread[2]}`);
-    return gh;
+    const onThread = path.match(/^repos\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\/comments$/i);
+    return onThread ? use(`post ${onThread[1]}#${onThread[2]} --body FILE`) : notOurs;
   }
   return null;
 }

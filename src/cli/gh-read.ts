@@ -4,12 +4,19 @@ import { Mirror } from '../mirror/store.js';
 import { age, type Run } from './common.js';
 import { GhRead, projection, viewFields } from './gh-data.js';
 import { parseTarget } from './tokens.js';
+import { api } from './gh-api.js';
+import { filterJson } from './gh-jq.js';
 
-function view(config: Config, m: Mirror, args: string[]) {
+export interface Answer {
+  read: GhRead; data: unknown; text?: string; fields?: string[]; jq?: string; pages?: boolean;
+}
+
+function view(config: Config, m: Mirror, args: string[]): Answer {
   const pr = args[0] === 'pr';
   const { values, positionals } = parseArgs({ args: args.slice(2), allowPositionals: true, options: {
-    repo: { type: 'string', short: 'R' }, json: { type: 'string' },
+    repo: { type: 'string', short: 'R' }, json: { type: 'string' }, jq: { type: 'string', short: 'q' },
   } });
+  if (values.jq !== undefined && !values.json) throw new Error('--jq requires --json');
   if (positionals.length !== 1) throw new Error('expected one issue or PR number');
   const [target] = positionals;
   const repo = values.repo?.toLowerCase();
@@ -21,22 +28,28 @@ function view(config: Config, m: Mirror, args: string[]) {
   const read = new GhRead(m, config, ref.repo);
   const thread = read.thread(ref.number, pr);
   const data = project(read, thread);
-  return { read, text: values.json ? JSON.stringify(data)
+  return { read, data, fields, jq: values.jq, text: values.json ? undefined
     : `${ref.repo}#${data.number}  ${data.title} (${data.state})\n${data.url}\n\n${data.body}` };
+}
+
+function snapshot(config: Config, args: string[]) {
+  const m = Mirror.reader(config.store);
+  try {
+    return m.snapshot(() => {
+      const result = args[0] === 'api' ? api(config, m, args) : view(config, m, args);
+      return { ...result, ...result.read.health() };
+    });
+  } finally { m.close(); }
 }
 
 /** No implicit sync. A fallback is advice for the caller, never a subprocess running gh. */
 export function ghRead(config: Config, args: string[], run: Run, warn: (text: string) => void): number {
-  const m = Mirror.reader(config.store);
-  try {
-    const { text, ageMs, problems } = m.snapshot(() => {
-      const result = view(config, m, args);
-      return { text: result.text, ...result.read.health() };
-    });
-    run.dataAgeMs = ageMs;
-    run.write(text);
-    warn(`data ${age(ageMs)} old`);
-    if (problems.length) { warn(problems.join(' · ')); return 2; }
-    return 0;
-  } finally { m.close(); }
+  const answer = snapshot(config, args);
+  run.dataAgeMs = answer.ageMs;
+  const output = answer.jq === undefined ? answer.text ?? JSON.stringify(answer.data)
+    : filterJson(answer.jq, answer.fields!, answer.pages ? answer.data as unknown[] : [answer.data]);
+  if (output !== undefined) run.write(output);
+  warn(`data ${age(answer.ageMs)} old`);
+  if (answer.problems.length) { warn(answer.problems.join(' · ')); return 2; }
+  return 0;
 }
