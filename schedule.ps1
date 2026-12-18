@@ -47,8 +47,10 @@ $taskPath = ($Task.Substring(0, $Task.LastIndexOf('\') + 1)), ($Task.Substring($
 $action = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\cmd.exe" `
   -Argument "/d /c `"`"$shim`" sync >NUL 2>`"$(Join-Path $logDir 'last-sync.err')`"`"" -WorkingDirectory $logDir
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $Minutes)
+# Normal priority: at the default 7 (below normal), with Windows holding the background pass on its efficiency cores,
+# a pass that takes 20 s took 61 s under full CPU load and stopped at its deadline.
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 3) `
-  -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+  -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 5
 $principal = New-ScheduledTaskPrincipal -UserId $User -LogonType S4U -RunLevel Limited
 
 Register-ScheduledTask -TaskPath $taskPath[0] -TaskName $taskPath[1] -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force `
