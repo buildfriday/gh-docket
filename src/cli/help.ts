@@ -23,7 +23,8 @@ export const COMMANDS: CommandHelp[] = [
     about: 'One card or PR and the threads linked to it as one read: body, comments, PR reviews, open threads, commits, '
       + 'board status and the column moves the mirror has seen, milestone and issue type. '
       + 'TARGET is N or #N (defaultRepo), REPO#N (a repo in the configured org), OWNER/REPO#N, '
-      + 'or a GitHub issue or pull request URL. The text form shows the last 12 comments and clips long bodies.',
+      + 'or a GitHub issue or pull request URL. The text form shows the last 12 comments and clips long bodies; a clip names the '
+      + 'read that prints that body whole.',
     flags: [
       ['--full', 'every comment, review and review-thread body, unclipped (--json always carries them all)'],
       ['--refresh', 'read the card\'s thread and comments completely from GitHub first, as issue --refresh does'],

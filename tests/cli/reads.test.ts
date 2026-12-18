@@ -7,6 +7,7 @@ import { loadConfig, resolveConfig } from '../../src/config.js';
 import { issue } from '../../src/cli/issue.js';
 import { card, cardData } from '../../src/cli/card.js';
 import { makeRun } from '../../src/cli/common.js';
+import { comment } from '../../src/cli/comment.js';
 import { upsertThread } from '../../src/mirror/ingest.js';
 import { fakeGitHub, issue as issueJson } from '../mirror/fake-github.js';
 
@@ -74,7 +75,7 @@ it('card --since shows a reply in an open review thread that was already shown',
   expect(pr.openThreads.map(t => [t.comments, t.last?.author])).toEqual([[2, 'dev-a']]);
 });
 
-it('card --full prints every comment, review and review-thread body whole; without it, the last 12 comments, clipped', async () => {
+it('card --full prints every comment, review and review-thread body whole; without it, the last 12 comments, clipped, each clip naming the read that prints it whole', async () => {
   const { config, m } = fixture();
   const long = (end: string) => `${'x'.repeat(1990)} ${end}`;
   const seq = () => m.next();
@@ -94,7 +95,15 @@ it('card --full prints every comment, review and review-thread body whole; witho
   for (const end of ['COMMENT-END', 'REVIEW-END', 'THREAD-END', 'REPLY-END']) expect({ end, shown: clipped.includes(end) }).toEqual({ end, shown: false });
   expect(clipped).not.toContain('comment 0');
   for (const body of [long('COMMENT-END'), long('REVIEW-END'), long('THREAD-END'), long('REPLY-END'), 'comment 0']) expect(whole).toContain(body);
+  const printed: string[] = [];
+  for (const [, target] of clipped.matchAll(/… \(\+\d+ chars: \S+ comment (\S+)\)/g)) {
+    const out: string[] = [];
+    expect(await comment(config, makeRun(t => { out.push(t); }), { target, json: false, refresh: false })).not.toBe(1);
+    printed.push(/[A-Z]+-END/.exec(out.join('\n'))?.[0] ?? `nothing for ${target}`);
+  }
+  expect(printed.sort()).toEqual(['COMMENT-END', 'REVIEW-END', 'THREAD-END']);
 });
+
 
 it('card --refresh reads a card the mirror lacks from GitHub, then shows it', async () => {
   const { config, m } = fixture();

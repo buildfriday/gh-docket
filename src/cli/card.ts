@@ -6,6 +6,7 @@ import { encodeToken, decodeToken, parseTarget } from './tokens.js';
 import { commentsComplete } from './issue.js';
 import { ensureFresh, feedAgeMs } from './fresh.js';
 import { age } from './common.js';
+import { invokedName } from './help.js';
 import type { Run } from './common.js';
 import { cardProblems, day, milestoneOf, milestonesSeeded, shortRef } from './reads.js';
 
@@ -14,7 +15,8 @@ const clean = (s: string | null | undefined) => (s ?? '')
   .replace(/<!--[\s\S]*?-->/g, '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
-const clip = (s: string, n: number) => s.length <= n ? s : `${s.slice(0, n)}… (+${s.length - n} chars)`;
+/** A clipped body ends with the command that prints it whole. */
+const clip = (s: string, n: number, whole: string) => s.length <= n ? s : `${s.slice(0, n)}… (+${s.length - n} chars: ${whole})`;
 const oneLine = (s: string) => s.replace(/\s+/g, ' ');
 /** A body under a heading line: every line indented, so a multi-line body stays inside its PR's section. */
 const indent = (s: string, pad: string) => s.split('\n').map(line => line ? pad + line : line).join('\n');
@@ -60,7 +62,7 @@ export function cardData(m: Mirror, config: Config, repo: string, number: number
         const first = list[0], last = list.at(-1);
         return {
           path: th.path, line: th.line, outdated: !!th.outdated, comments: list.length,
-          first: first ? { author: first.author, at: first.created_at, body: clean(first.body) } : null,
+          first: first ? { id: first.id as number, author: first.author, at: first.created_at, body: clean(first.body) } : null,
           last: last ? { author: last.author, at: last.created_at } : null,
           replies: list.slice(1).map(c => ({ author: c.author, at: c.created_at, body: clean(c.body) })),
           url: first?.html_url ?? null,
@@ -73,7 +75,7 @@ export function cardData(m: Mirror, config: Config, repo: string, number: number
       headRef: p?.head_ref ?? null, headSha: p?.head_sha ?? null, baseRef: p?.base_ref ?? null, draft: !!p?.draft,
       reviewDecision: p?.review_decision ?? null, detailAt: p?.detail_at ?? null, requested: requested.map(r => r.reviewer),
       reviews: reviews.map(r => ({
-        author: r.author, state: r.state, at: r.submitted_at, commit: r.commit_oid,
+        id: r.id as number, author: r.author, state: r.state, at: r.submitted_at, commit: r.commit_oid,
         onHead: !!p?.head_sha && r.commit_oid === p.head_sha, body: clean(r.body), url: r.html_url,
       })),
       openThreads, threadsUnresolved: p?.threads_unresolved ?? null,
@@ -106,6 +108,8 @@ function writeText(run: Run, config: Config, data: CardData, after: number, full
   const c = data.card;
   const ref = (r: { repo: string; number: number }) => shortRef(config, r);
   const boardStatus = c.status ? ` · ${c.status}` : '';
+  const name = invokedName();
+  const onPr = (p: { repo: string; number: number }, anchor: string) => `${name} comment https://github.com/${p.repo}/pull/${p.number}#${anchor}`;
   if (after < 0) {
     const reason = c.stateReason ? ` (${c.stateReason})` : '';
     const assignees = c.assignees.join(', ') || 'none';
@@ -140,7 +144,7 @@ function writeText(run: Run, config: Config, data: CardData, after: number, full
       const head = r.onHead ? ' (head)' : '';
       const heading = `   review ${r.author} ${r.state} ${day(r.at)} on ${(r.commit ?? '?').slice(0, 7)}${head}`;
       if (full) { run.write(heading + (r.body ? ':' : '')); if (r.body) run.write(indent(r.body, '      ')); }
-      else run.write(`${heading}${r.body ? `: ${clip(oneLine(r.body), 300)}` : ''}`);
+      else run.write(`${heading}${r.body ? `: ${clip(oneLine(r.body), 300, onPr(p, `pullrequestreview-${r.id}`))}` : ''}`);
     }
     if (p.openThreads.length) run.write(`   open threads (${p.openThreads.length}):`);
     for (const t of p.openThreads) {
@@ -152,7 +156,8 @@ function writeText(run: Run, config: Config, data: CardData, after: number, full
         for (const reply of t.replies) { run.write(`       → ${reply.author} ${day(reply.at)}:`); run.write(indent(reply.body, '         ')); }
       } else {
         const reply = t.last && t.comments > 1 ? ` → ${t.last.author} ${day(t.last.at)}` : '';
-        run.write(`${where}${reply} (${t.comments}): ${clip(oneLine(t.first?.body ?? ''), 200)}`);
+        const whole = t.first ? onPr(p, `discussion_r${t.first.id}`) : '';
+        run.write(`${where}${reply} (${t.comments}): ${clip(oneLine(t.first?.body ?? ''), 200, whole)}`);
       }
     }
     const commit = (k: (typeof p.commits)[number]) => `${k.oid.slice(0, 7)} ${day(k.at)} ${k.author ?? '?'}${k.merge ? ' (merge)' : ''}`;
@@ -167,8 +172,8 @@ function writeText(run: Run, config: Config, data: CardData, after: number, full
   for (const k of shown) {
     const [onRepo, onNumber] = k.on.split('#');
     const on = saysWhere ? ` on ${ref({ repo: onRepo, number: Number(onNumber) })}` : '';
-    run.write(`[${day(k.at)}${k.edited ? ', edited' : ''}] ${k.author}${on}:`);
-    run.write(full ? k.body : clip(k.body, 1500));
+    run.write(`[${day(k.at)}${k.edited ? ', edited' : ''}] ${k.author}${on}, comment ${k.id}:`);
+    run.write(full ? k.body : clip(k.body, 1500, `${name} comment ${k.id}`));
   }
   if (data.removed.length) run.write(`removed comments: ${data.removed.join(', ')}`);
 }
