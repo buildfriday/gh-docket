@@ -19,6 +19,11 @@ answer the review (1)
 review (1)
   widgets#420    6h  dev-a requested by rev-c
         Cache the price table  https://github.com/acme/widgets/pull/420
+
+read them from the mirror
+  a comment     gh-docket comment <url>
+  a whole card  gh-docket card <number>
+  every card    gh-docket cards 412 398 405 widgets#420
 ```
 
 GitHub notifications tell you something happened. They don't tell you whether you already answered it, whether someone else did, or whether the card closed since. gh-docket works that out from the threads themselves, and when it can't be sure (a feed behind, a check never answered) it says so instead of printing a clean list.

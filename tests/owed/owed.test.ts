@@ -9,6 +9,7 @@ import { genericKinds, reviewRound } from '../../src/owed/kinds.js';
 import { loadPacks, type Loaded } from '../../src/owed/load.js';
 import { owed } from '../../src/cli/owed.js';
 import { makeRun } from '../../src/cli/common.js';
+import { parseTarget } from '../../src/cli/tokens.js';
 
 const REPO = 'acme/widgets';
 const NOW = Date.parse('2026-06-10T12:00:00Z');
@@ -911,5 +912,39 @@ describe('coverage', () => {
     const code = await owed(config, makeRun(t => out.push(t)), { json: false, noSync: true, all: false });
     expect(code).toBe(2);
     expect(out.join('\n')).toContain(`INCOMPLETE stale: comments:${REPO}`);
+  });
+});
+
+describe('next reads', () => {
+  it('end with one cards command naming each listed card once, in forms cards parses back to those cards', async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-owed-next-')); dirs.push(d);
+    const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), owed: { ...loadConfig().owed, who: 'dev-a', packs: [] } });
+    const m = store(config.store);
+    const now = Date.now();
+    const iso = (msAgo: number) => new Date(now - msAgo).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    m.run('UPDATE source SET caught_up_at=?', iso(15_000));
+    const OTHER = 'acme/gadgets';
+    m.run('INSERT INTO repo (name, readable, seen_at) VALUES (?,1,?)', OTHER, iso(86_400_000));
+    const thread = (repo: string, number: number) => m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,?,?,0,'open','Card','rev-b',?,?,?,?)`,
+      repo, number, number, iso(86_400_000), iso(3_600_000), `https://github.com/${repo}/issues/${number}`, m.next());
+    const mention = (repo: string, number: number, id: number, author: string) => m.run('INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,?,?,?,?,?,?,?,?)',
+      id, repo, number, author, '@dev-a which option do you want?', iso(3_600_000), iso(3_600_000), `https://github.com/${repo}/issues/${number}#issuecomment-${id}`, m.next());
+    thread(REPO, 20); thread(REPO, 21); thread(OTHER, 7);
+    // Two asks on one card, so the card must still be named once.
+    mention(REPO, 20, 801, 'rev-b'); mention(REPO, 20, 802, 'rev-c'); mention(REPO, 21, 803, 'rev-b'); mention(OTHER, 7, 804, 'rev-b');
+    m.close();
+    const ask = async (json: boolean) => {
+      const out: string[] = [];
+      await owed(config, makeRun(t => out.push(t)), { json, noSync: true, all: false });
+      return out.join('\n');
+    };
+    const data = JSON.parse(await ask(true)) as { owed: { repo: string; number: number }[]; unknown: { repo: string; number: number }[] };
+    const listed = new Set([...data.owed, ...data.unknown].map(i => `${i.repo}#${i.number}`));
+    expect(listed.size).toBe(3);
+    const line = (await ask(false)).split('\n').find(l => /^\s+every card\s/.test(l));
+    const refs = line!.trim().split(/\s+/).slice(4);
+    expect(refs.length).toBe(listed.size);
+    expect(refs.filter(r => r.startsWith('#'))).toEqual([]);
+    expect(new Set(refs.map(r => { const t = parseTarget(config, r); return `${t.repo}#${t.number}`; }))).toEqual(listed);
   });
 });

@@ -9,10 +9,18 @@ import { localJoin, localFor } from '../owed/join.js';
 import type { JoinResult } from '../owed/join.js';
 import { ensureFresh, recheckListed } from './fresh.js';
 import { age } from './common.js';
+import { invokedName } from './help.js';
 import type { Run } from './common.js';
 
 const short = (repo: string, number: number, defaultRepo: string | null) =>
   `${repo === defaultRepo ? '' : repo.split('/')[1]}#${number}`;
+
+/** A card as `cards` takes it in any shell: a bare number in the default repo, since a word starting with # is a comment in sh. */
+const cardRef = (repo: string, number: number, config: Config) => {
+  if (repo === config.defaultRepo?.toLowerCase()) return String(number);
+  const [owner, name] = repo.split('/');
+  return `${owner === config.org.toLowerCase() ? name : repo}#${number}`;
+};
 
 const syncNote = (sync: SyncReport | null) => sync && !sync.ok ? ` · sync ${sync.stoppedBy}: ${sync.error ?? ''}` : '';
 
@@ -149,5 +157,16 @@ export async function owed(
     for (const i of shown) run.write(`  ${short(i.repo, i.number, config.defaultRepo)}  ${i.why}  ${i.title.slice(0, 70)}`);
   }
   if (!result.owed.length && result.coverage.ok) { run.write(''); run.write('Nothing owed.'); }
+  const listed = [...result.owed, ...result.unknown];
+  if (listed.length) {
+    // The next reads, filled in: a caller working down the list copies these rather than fetching each link from GitHub.
+    const refs = [...new Set(listed.map(i => cardRef(i.repo, i.number, config)))];
+    const name = invokedName();
+    run.write('');
+    run.write('read them from the mirror');
+    run.write(`  a comment     ${name} comment <url>`);
+    run.write(`  a whole card  ${name} card <number>`);
+    run.write(`  every card    ${name} cards ${refs.join(' ')}`);
+  }
   return stale ? 2 : 0;
 }
