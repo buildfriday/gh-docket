@@ -13,6 +13,12 @@ export class QuotaError extends GitHubError {
 }
 
 const aMinuteFromNow = () => new Date(Date.now() + 60_000).toISOString();
+/**
+ * Longest one request may wait. GitHub ends any API request it takes over 10 s to process, so a request still open at
+ * 20 s has stalled. Without this a stalled connection held its pass until the pass deadline (100 of 1,095 scheduled
+ * passes, 15 to 17 Dec 2026), because fetch itself waits minutes for an answer.
+ */
+export const REQUEST_TIMEOUT_MS = 20_000;
 
 export interface Limit { remaining: number | null; resetAt: number | null }
 export interface GetResult { status: number; data: any; etag: string | null; link: string | null }
@@ -23,6 +29,7 @@ export interface ClientOptions {
   fetch?: typeof globalThis.fetch;
   signal?: AbortSignal;
   base?: string;
+  requestTimeoutMs?: number;
 }
 
 /**
@@ -87,11 +94,20 @@ export class GitHub {
   }
   private async send(url: string, init: RequestInit): Promise<Response> {
     this.calls++;
-    try { return await this.request(url, { ...init, signal: this.options.signal, redirect: 'follow' }); }
-    catch { throw new GitHubError(this.options.signal?.aborted ? 'Deadline reached' : 'GitHub transport failed'); }
+    const ms = this.options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    const timeout = AbortSignal.timeout(ms);
+    const signal = this.options.signal ? AbortSignal.any([this.options.signal, timeout]) : timeout;
+    try { return await this.request(url, { ...init, signal, redirect: 'follow' }); }
+    catch {
+      if (this.options.signal?.aborted) throw new GitHubError('Deadline reached');
+      throw new GitHubError(timeout.aborted ? `GitHub didn't answer ${new URL(url).pathname} within ${ms / 1000} s` : 'GitHub transport failed');
+    }
   }
   private async body(response: Response): Promise<any> {
-    const text = await response.text();
+    let text: string;
+    // The request's signal also covers the body, so a stall mid-answer ends here.
+    try { text = await response.text(); }
+    catch { throw new GitHubError(this.options.signal?.aborted ? 'Deadline reached' : 'GitHub stopped partway through an answer'); }
     this.bytes += text.length;
     try { return JSON.parse(text); } catch { throw new GitHubError(`Invalid JSON from GitHub (HTTP ${response.status})`, response.status); }
   }
