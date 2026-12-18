@@ -139,6 +139,9 @@ export async function main(args: string[], write = (text: string) => { process.s
   }
   if (unsupportedRead(args)) {
     warn(`${invokedName()}: unsupported read. Use ${fallback(args)}`);
+    try {
+      logUsage(loadConfig(), { cmd: args[0], ms: 0, bytes: 0, dataAgeMs: null, apiCalls: 0, exit: 2, why: `unsupported ${args.slice(0, 2).join(' ')}` });
+    } catch { /* no config, no log */ }
     return 2;
   }
   const shaped = !compat && ghShaped(args, invokedName());
@@ -147,16 +150,19 @@ export async function main(args: string[], write = (text: string) => { process.s
   const run = makeRun(write);
   let config: Config | undefined;
   let code = 1;
+  // Why a gh-style read exited 2, for the usage log: the reason a caller was sent to gh.
+  const problems: string[] = [];
+  const keep = (text: string) => { problems.push(text); warn(text); };
   try {
     config = loadConfig();
     if (compat) {
       const { ghRead } = await import('./cli/gh-read.js');
-      code = ghRead(config, args, run, warn);
+      code = ghRead(config, args, run, keep);
     } else code = await dispatch(config, args, run);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     if (compat) {
-      warn(message);
+      keep(message);
       code = 2;
     } else if (isWriteVerb(args[0])) {
       const { base } = await import('./write/cycle.js');
@@ -167,6 +173,7 @@ export async function main(args: string[], write = (text: string) => { process.s
     if (config) logUsage(config, {
       cmd: args[0], ms: Math.round(performance.now() - started), bytes: run.bytes, dataAgeMs: run.dataAgeMs,
       apiCalls: run.apiCalls, exit: code, ...(run.pass ? { pass: run.pass } : {}),
+      ...(code === 2 && problems.length ? { why: problems.join(' · ').slice(0, 300) } : {}),
     });
   }
   return code;

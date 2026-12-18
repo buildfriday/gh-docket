@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { Config } from '../config.js';
 import type { Run } from './common.js';
 
-interface Entry { at: string; cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number }
+interface Entry { at: string; cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; why?: string }
 const pct = (sorted: number[], p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : 0;
 
 /** Totals from the usage log, per command: how often, how fast, how much output, how old the data, what it cost. */
@@ -24,8 +24,15 @@ export function stats(config: Config, run: Run, options: { json: boolean; days: 
       failures: list.filter(e => e.exit === 1).length, stale: list.filter(e => e.exit === 2).length,
     };
   }).sort((a, b) => b.runs - a.runs);
+  // Numbers and ages vary per call; without them, one cause reads as one reason.
+  const whys = new Map<string, number>();
+  for (const e of entries) if (e.exit === 2 && e.why) {
+    const why = e.why.replace(/\d+/g, 'N');
+    whys.set(why, (whys.get(why) ?? 0) + 1);
+  }
+  const reasons = [...whys].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([why, runs]) => ({ why, runs }));
   if (options.json) {
-    run.write(JSON.stringify({ since: since ? new Date(since).toISOString() : null, entries: entries.length, commands: rows }));
+    run.write(JSON.stringify({ since: since ? new Date(since).toISOString() : null, entries: entries.length, commands: rows, staleReasons: reasons }));
     return 0;
   }
   run.write(`${entries.length} invocations${entries[0] ? ` since ${entries[0].at.slice(0, 16).replace('T', ' ')}` : ''}`);
@@ -36,6 +43,11 @@ export function stats(config: Config, run: Run, options: { json: boolean; days: 
   for (const r of rows) {
     const dataAge = r.medianDataAgeMs === null ? '-' : `${Math.round(r.medianDataAgeMs / 1000)}s`;
     run.write(line(r.cmd, [r.runs, r.p50ms, r.p95ms, Math.round(r.bytes / 1024), dataAge, r.apiCalls, r.stale, r.failures]));
+  }
+  if (reasons.length) {
+    run.write('');
+    run.write('why gh-style reads exited 2');
+    for (const r of reasons) run.write(`${String(r.runs).padStart(6)}  ${r.why.slice(0, 110)}`);
   }
   return 0;
 }

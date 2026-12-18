@@ -20,7 +20,8 @@ export function makeRun(write: (text: string) => void): Run {
   return run;
 }
 
-type UsageEntry = { cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; pass?: Run['pass'] };
+/** why: what sent a gh-style read to exit 2. */
+type UsageEntry = { cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; pass?: Run['pass']; why?: string };
 
 export function logUsage(config: Config, entry: UsageEntry): void {
   if (!config.usageLog) return;
