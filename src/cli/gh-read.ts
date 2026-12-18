@@ -50,8 +50,11 @@ export function ghRead(config: Config, args: string[], run: Run, warn: (text: st
   const output = answer.jq === undefined ? answer.text ?? JSON.stringify(answer.data)
     : filterJson(answer.jq, answer.fields, answer.pages ?? [answer.data]);
   if (output !== undefined && answer.text !== '') run.write(output);
+  // A current read writes nothing to stderr, as gh doesn't: a harness that merges stderr into stdout would otherwise
+  // hand its caller JSON with a trailing line that doesn't parse.
+  if (!answer.problems.length) return 0;
   const freshness = answer.ageMs === null ? 'data age unknown' : `data ${age(answer.ageMs)} old`;
   warn(freshness + (answer.note ? ' · ' + answer.note : ''));
-  if (answer.problems.length) { warn(answer.problems.join(' · ')); return 2; }
-  return 0;
+  warn(answer.problems.join(' · '));
+  return 2;
 }

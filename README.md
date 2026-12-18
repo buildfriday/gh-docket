@@ -47,7 +47,7 @@ A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or 
 
 ## GitHub CLI reads
 
-Use the same commands under an installed alias such as `ghx`. These forms read one local snapshot and never sync. Age, missing sources and a suggested `gh` command go to stderr. Check the exit code before using stdout. An unsupported field or flag exits 2 without JSON. Stale reads can still produce JSON with exit 2.
+Use the same commands under an installed alias such as `ghx`. These forms read one local snapshot and never sync. A current read writes nothing to stderr, as `gh` doesn't. On exit 2, the age, missing sources and a suggested `gh` command go to stderr. Check the exit code before using stdout. An unsupported field or flag exits 2 without JSON. Stale reads can still produce JSON with exit 2.
 
 ```sh
 gh-docket issue view 42 -R acme/widgets --json title,labels,comments,projectItems

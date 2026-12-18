@@ -113,7 +113,7 @@ Every read request goes through `GitHub` (`github.ts`):
 
 ### GitHub CLI compatibility
 
-`gh-shaped.ts` routes the supported read forms before native flag parsing because gh's `--json` consumes a field list. `gh-read.ts` reads one snapshot without triggering sync and closes it before filtering. `gh-data.ts` tracks the sources each projection relies on. Listing closed threads needs history, and a branch filter also needs detail for rows it might exclude. Diagnostics stay on stderr so scripts receive bare JSON. The fallback command is never invoked automatically.
+`gh-shaped.ts` routes the supported read forms before native flag parsing because gh's `--json` consumes a field list. `gh-read.ts` reads one snapshot without triggering sync and closes it before filtering. `gh-data.ts` tracks the sources each projection relies on. Listing closed threads needs history, and a branch filter also needs detail for rows it might exclude. Diagnostics stay on stderr so scripts receive bare JSON, and a current read writes none, so a harness that merges stderr into stdout still gets JSON that parses. The fallback command is never invoked automatically.
 
 `gh-jq.ts` uses PATH jq with no shell so the CLI keeps zero runtime packages. gh uses gojq. Only static selectors and a subset of expressions can be checked here. A missing key would otherwise silently yield null, so the check uses the available paths even for empty arrays and refuses dynamic lookups. `gh-api.ts` keeps page boundaries for filtering and slurping.
 

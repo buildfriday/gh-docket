@@ -86,7 +86,7 @@ it('uses MERGED, node ids and nested review commits for PR JSON', async () => {
     reviewRequests: [{ __typename: 'Team', slug: 'acme/maintainers' }], reviews: [
       { id: 'R1', state: 'APPROVED', body: 'ok', author: { login: 'dev-a' }, submittedAt: at, commit: { oid: 'abc' } },
     ] });
-  expect(r.err).toMatch(/data .* old/);
+  expect(r.err).toBe('');
 });
 
 it('refuses a missing field, wrong kind, repo or detail without passing partial JSON as success', async () => {
