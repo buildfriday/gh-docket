@@ -24,7 +24,7 @@ export const COMMANDS: CommandHelp[] = [
       + 'board status and the column moves the mirror has seen, milestone and issue type. '
       + 'TARGET is N or #N (defaultRepo), REPO#N (a repo in the configured org), OWNER/REPO#N, '
       + 'or a GitHub issue or pull request URL. The text form shows the last 12 comments and clips long bodies; a clip names the '
-      + 'read that prints that body whole.',
+      + 'read that prints that body whole, and the last line is the read that shows only what changes after this one.',
     flags: [
       ['--full', 'every comment, review and review-thread body, unclipped (--json always carries them all)'],
       ['--refresh', 'read the card\'s thread and comments completely from GitHub first, as issue --refresh does'],
@@ -41,7 +41,8 @@ export const COMMANDS: CommandHelp[] = [
     name: 'cards', usage: 'gh-docket cards TARGET... | - [--since TOKEN [--wait SEC]] [--json] [--no-sync]',
     about: 'Many cards as one read, one line each: state, board column, assignees, milestone, issue type and labels, '
       + 'then a line per linked PR (for a PR, itself): state, review decision, head and unresolved threads. '
-      + 'TARGET takes the forms card does; - reads them from stdin, separated by spaces, commas or lines.',
+      + 'TARGET takes the forms card does; - reads them from stdin, separated by spaces, commas or lines. '
+      + 'The last line is the read that shows only what changes after this one.',
     flags: [
       ['--since TOKEN', 'only the cards where something moved since the read that printed TOKEN: the thread, a comment, '
         + 'a review, a review thread or comment, a PR\'s detail or the board, on the card or a thread linked to it. '

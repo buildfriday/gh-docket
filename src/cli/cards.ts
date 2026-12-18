@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import type { Config } from '../config.js';
 import { Mirror } from '../mirror/store.js';
 import type { SyncReport } from '../mirror/sync.js';
-import { encodeToken, decodeToken, parseTarget } from './tokens.js';
+import { encodeToken, decodeToken, parseTarget, cardRef } from './tokens.js';
 import { ensureFresh, feedAgeMs } from './fresh.js';
 import { age } from './common.js';
 import type { Run } from './common.js';
 import { cardProblems, milestoneOf, milestonesSeeded, shortRef } from './reads.js';
 import type { Milestone } from './reads.js';
+import { invokedName } from './help.js';
 
 type Ref = { repo: string; number: number };
 const keyOf = (r: Ref) => `${r.repo}#${r.number}`;
@@ -212,6 +213,9 @@ export async function cards(config: Config, run: Run, options: CardsOptions, clo
   if (missing.length) run.write(`not in the mirror: ${data.missing.map(r => shortRef(config, r)).join(', ')} (card --refresh reads one from GitHub)`);
   for (const p of problems) run.write(`INCOMPLETE ${p}`);
   const syncNote = sync && !sync.ok ? ` · sync ${sync.stoppedBy}` : '';
-  run.write(`data ${age(ageMs)} old${stale ? ' (STALE)' : ''}${syncNote} · token ${token}`);
+  run.write(`data ${age(ageMs)} old${stale ? ' (STALE)' : ''}${syncNote}`);
+  const listed = [...new Set(refs.map(r => cardRef(r.repo, r.number, config)))].join(' ');
+  const wait = options.wait === undefined ? '' : ` --wait ${options.wait}`;
+  run.write(`changes after this read: ${invokedName()} cards ${listed} --since ${token}${wait}`);
   return code;
 }

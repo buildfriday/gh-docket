@@ -57,3 +57,10 @@ export function parseTarget(config: Config, text: string | undefined): Target {
   if (!repo) throw new Error('A bare number needs defaultRepo in config');
   return { repo: repo.toLowerCase(), number: Number(m[3]) };
 }
+
+/** A card as `cards` takes it in any shell: a bare number in the default repo, since a word starting with # is a comment in sh. */
+export const cardRef = (repo: string, number: number, config: Config) => {
+  if (repo === config.defaultRepo?.toLowerCase()) return String(number);
+  const [owner, name] = repo.split('/');
+  return `${owner === config.org.toLowerCase() ? name : repo}#${number}`;
+};

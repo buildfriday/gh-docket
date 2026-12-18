@@ -7,7 +7,9 @@ import { loadConfig, resolveConfig } from '../../src/config.js';
 import { issue } from '../../src/cli/issue.js';
 import { card, cardData } from '../../src/cli/card.js';
 import { makeRun } from '../../src/cli/common.js';
+import { cards } from '../../src/cli/cards.js';
 import { comment } from '../../src/cli/comment.js';
+import { parseTarget } from '../../src/cli/tokens.js';
 import { upsertThread } from '../../src/mirror/ingest.js';
 import { fakeGitHub, issue as issueJson } from '../mirror/fake-github.js';
 
@@ -104,6 +106,19 @@ it('card --full prints every comment, review and review-thread body whole; witho
   expect(printed.sort()).toEqual(['COMMENT-END', 'REVIEW-END', 'THREAD-END']);
 });
 
+it('card and cards end with the command that reads only what changes after them', async () => {
+  const { config, m } = fixture();
+  m.close();
+  const next = /^changes after this read: \S+ card (\S+) --since (\S+)$/m.exec((await cardText(config, {})).text);
+  expect(parseTarget(config, next?.[1])).toEqual({ repo: REPO, number: 5 });
+  expect((await cardText(config, { target: next?.[1], since: next?.[2] })).text).toContain(`${REPO}#5 changes since token`);
+  const listed: string[] = [];
+  await cards(config, makeRun(t => { listed.push(t); }), { refs: [`${REPO}#5`], json: false, noSync: true });
+  const nextCards = /^changes after this read: \S+ cards (.+) --since (\S+)$/m.exec(listed.join('\n'));
+  const again: string[] = [];
+  await cards(config, makeRun(t => { again.push(t); }), { refs: nextCards?.[1].split(' ') ?? [], since: nextCards?.[2], json: false, noSync: true });
+  expect(again.join('\n')).toContain('0 of 1 cards changed since the token');
+});
 
 it('card --refresh reads a card the mirror lacks from GitHub, then shows it', async () => {
   const { config, m } = fixture();

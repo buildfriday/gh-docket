@@ -2,7 +2,7 @@ import type { Config } from '../config.js';
 import { Mirror } from '../mirror/store.js';
 import { reconcile } from '../mirror/reconcile.js';
 import type { ReconcileResult } from '../mirror/reconcile.js';
-import { encodeToken, decodeToken, parseTarget } from './tokens.js';
+import { encodeToken, decodeToken, parseTarget, cardRef } from './tokens.js';
 import { commentsComplete } from './issue.js';
 import { ensureFresh, feedAgeMs } from './fresh.js';
 import { age } from './common.js';
@@ -221,7 +221,9 @@ export async function card(
       const refreshed = refresh?.ok ? ' · refreshed from GitHub' : '';
       run.write('');
       for (const p of problems) run.write(`INCOMPLETE ${p}`);
-      run.write(`data ${age(ageMs)} old${stale ? ' (STALE)' : ''}${syncNote}${refreshed} · token ${token}`);
+      run.write(`data ${age(ageMs)} old${stale ? ' (STALE)' : ''}${syncNote}${refreshed}`);
+      // The token as the command that uses it: a caller reading the card again gets only what moved.
+      run.write(`changes after this read: ${invokedName()} card ${cardRef(repo, number, config)} --since ${token}`);
       return code;
     })();
   } finally { m.close(); }

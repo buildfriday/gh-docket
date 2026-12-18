@@ -10,17 +10,11 @@ import type { JoinResult } from '../owed/join.js';
 import { ensureFresh, recheckListed } from './fresh.js';
 import { age } from './common.js';
 import { invokedName } from './help.js';
+import { cardRef } from './tokens.js';
 import type { Run } from './common.js';
 
 const short = (repo: string, number: number, defaultRepo: string | null) =>
   `${repo === defaultRepo ? '' : repo.split('/')[1]}#${number}`;
-
-/** A card as `cards` takes it in any shell: a bare number in the default repo, since a word starting with # is a comment in sh. */
-const cardRef = (repo: string, number: number, config: Config) => {
-  if (repo === config.defaultRepo?.toLowerCase()) return String(number);
-  const [owner, name] = repo.split('/');
-  return `${owner === config.org.toLowerCase() ? name : repo}#${number}`;
-};
 
 const syncNote = (sync: SyncReport | null) => sync && !sync.ok ? ` · sync ${sync.stoppedBy}: ${sync.error ?? ''}` : '';
 
