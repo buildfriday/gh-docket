@@ -71,13 +71,22 @@ export function prList(config: Config, m: Mirror, args: string[]): Answer {
     : data.map(t => [t.number, t.title, t.state].join('\t')).join('\n') };
 }
 
+type Hit = Pick<Thread, 'repo' | 'number' | 'title' | 'state' | 'html_url' | 'created_at' | 'updated_at' | 'closed_at'>;
+const searchFields: Record<string, (t: Hit, m: Mirror) => unknown> = {
+  number: t => t.number, title: t => t.title, state: t => t.state, url: t => t.html_url,
+  createdAt: t => t.created_at, updatedAt: t => t.updated_at,
+  // gh search prints Go's zero time for an open issue, where gh issue view prints null.
+  closedAt: t => t.closed_at ?? '0001-01-01T00:00:00Z',
+  labels: (t, m) => m.all<{ name: string }>('SELECT name FROM thread_label WHERE repo=? AND number=? ORDER BY name', t.repo, t.number),
+};
+
 export function searchIssues(config: Config, m: Mirror, args: string[]): Answer {
   const { values, positionals } = parseArgs({ args: args.slice(2), allowPositionals: true, options: {
     ...options, state: { type: 'string' }, repo: { type: 'string', short: 'R', multiple: true },
   } });
   const limit = limitOf(values);
   const fields = requestedFields(values, ['number', 'title', 'state']);
-  for (const f of fields) if (!['number', 'title', 'state', 'url'].includes(f)) throw new Error('unsupported search field: ' + f);
+  for (const f of fields) if (!Object.hasOwn(searchFields, f)) throw new Error('unsupported search field: ' + f);
   const words: string[] = [];
   if (values.repo && values.repo.length > 1) throw new Error('expected one --repo');
   let repo = values.repo?.[0].toLowerCase(), state = values.state;
@@ -102,13 +111,13 @@ export function searchIssues(config: Config, m: Mirror, args: string[]): Answer 
   }
   // Thread ids occupy every fourth FTS rowid. Keep rowid intact so SQLite indexes the materialized
   // hits. Selecting rowid/4 instead causes a scan of every hit for every thread.
-  const rows = m.all<Record<string, unknown>>(`WITH hits AS MATERIALIZED (
+  const rows = m.all<Hit>(`WITH hits AS MATERIALIZED (
       SELECT rowid id,rank FROM fts WHERE fts MATCH ? AND rowid%4=0)
-    SELECT t.number,t.title,t.state,t.html_url url,t.repo FROM thread t JOIN hits h ON h.id=t.id*4
+    SELECT t.number,t.title,t.state,t.html_url,t.repo,t.created_at,t.updated_at,t.closed_at FROM thread t JOIN hits h ON h.id=t.id*4
     WHERE t.is_pr=0 AND t.repo IN (SELECT value FROM json_each(?)) AND (? IS NULL OR t.state=?)
     ORDER BY h.rank,t.number DESC LIMIT ?`, ftsQuery(words.join(' ')), JSON.stringify(scope.map(r => r.name)),
     state ?? null, state ?? null, limit);
-  const data = rows.map(row => Object.fromEntries(fields.map(f => [f, row[f]])));
+  const data = rows.map(row => Object.fromEntries(fields.map(f => [f, searchFields[f](row, m)])));
   return { read, fields, data, jq: values.jq, note: 'local title/body ranking in ' + (repo ?? 'mirrored repositories'),
     text: values.json ? undefined : rows.map(t => [t.repo, t.number, t.title, t.state].join('\t')).join('\n') };
 }

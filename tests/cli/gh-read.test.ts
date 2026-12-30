@@ -239,6 +239,14 @@ it('limits search after filtering to issues in scope, with REST search state and
   expect((await read(...query, 'in:comments')).code).toBe(2);
 });
 
+// The zero time is what gh 2 prints for closedAt on an open issue; gh issue view prints null.
+it('gives search the dates and labels gh does', async () => {
+  upsertThread(m, repo, { ...issue({ id: 11, number: 1, updated_at: at }), labels: [{ name: 'ui' }] });
+  const r = await read('search', 'issues', 'Thread', '--json', 'number,createdAt,updatedAt,closedAt,labels', '--jq', '.[0] | [.closedAt, .labels[].name]');
+  expect(r.err).toBe('');
+  expect(JSON.parse(r.out)).toEqual(['0001-01-01T00:00:00Z', 'ui']);
+});
+
 // cli/cli pkg/cmd/pr/shared/lister.go includes merged PRs under --state closed.
 it('filters PRs before limiting and refuses to certify an empty branch list with missing detail', async () => {
   pull(true);

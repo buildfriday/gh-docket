@@ -288,7 +288,7 @@ export function ghHelp(name: string): string {
     `${name} pr view N [-R OWNER/REPO] [--json FIELDS]`,
     `${name} pr list [-s open|closed|merged|all] [-H HEAD] [-B BASE] [-d] [-a LOGIN] [-A LOGIN] [-l LABEL]`,
     'List filters: --state, --head, --base, --draft, --assignee, --author, --label. Scalar fields and milestone.',
-    `${name} search issues WORDS [--state open|closed] [--json number,title,state,url]`,
+    `${name} search issues WORDS [--state open|closed] [--json number,title,state,url,labels,createdAt,updatedAt,closedAt]`,
     'Search ranks titles and bodies locally across mirrored repos. List and search accept --repo (-R),',
     '--limit (-L, default 30), --json FIELDS and --jq EXPR.',
     `${name} api [-X GET] repos/OWNER/REPO/{issues|pulls}/N[/comments] [--paginate [--slurp]]`,
