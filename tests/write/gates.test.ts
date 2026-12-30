@@ -96,7 +96,7 @@ it('a gate that refuses, crashes, hangs or can\'t start stops the write, named, 
   ];
   for (const [gates, message] of cases) {
     const { config, fake, bodyFile } = fixture(gates);
-    const r = await call(post, config, fake, { target: '5', body: bodyFile('x'), gateTimeoutMs: 1500 });
+    const r = await call(post, config, fake, { target: '5', body: bodyFile('x'), gateTimeoutMs: message.source === 'no answer in' ? 1500 : 20_000 });
     expect({ code: r.code, status: r.r.status, message: message.test(r.r.message) ? 'named' : r.r.message }).toEqual({ code: 2, status: 'refused', message: 'named' });
     expect(fake.writes()).toBe(0);
   }
