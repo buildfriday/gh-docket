@@ -456,7 +456,7 @@ function onOurCards(q: Query, reactions: boolean): { items: ItemDraft[]; probes:
  * again here.
  */
 export const assigned: Kind = {
-  id: 'assigned', title: 'On your card', next: 'answer', needs: ['issues', 'comments', 'detail', 'assignments', 'probes'], priority: -1,
+  id: 'assigned', title: 'On your card', next: 'read', needs: ['issues', 'comments', 'detail', 'assignments', 'probes'], priority: -1,
   yields: true,
   probes(q): Probe[] { return onOurCards(q, false).probes; },
   run(q) { return onOurCards(q, true).items; },
