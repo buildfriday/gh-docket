@@ -6,7 +6,7 @@ import { encodeToken, decodeToken, parseTarget, cardRef } from './tokens.js';
 import { ensureFresh, feedAgeMs } from './fresh.js';
 import { age } from './common.js';
 import type { Run } from './common.js';
-import { cardProblems, milestoneOf, milestonesSeeded, shortRef } from './reads.js';
+import { cardProblems, milestoneOf, milestonesSeeded, prHealth, shortRef } from './reads.js';
 import type { Milestone } from './reads.js';
 import { invokedName } from './help.js';
 
@@ -38,7 +38,9 @@ const SEQS = [
 
 export interface PrLine {
   repo: string; number: number; title: string | null; state: string; draft: boolean; decision: string | null;
-  headRef: string | null; headSha: string | null; threadsUnresolved: number | null; detailAt: string | null;
+  headRef: string | null; headSha: string | null; baseRef: string | null; threadsUnresolved: number | null; detailAt: string | null;
+  /** GitHub's own words, null when not known: see Pull in owed/types.ts. */
+  checks: string | null; mergeable: string | null;
 }
 export interface CardLine {
   repo: string; number: number; isPr: boolean; title: string; state: string; stateReason: string | null; url: string;
@@ -94,8 +96,9 @@ export function cardsData(m: Mirror, refs: Ref[], after = -1): { cards: CardLine
     const p = pulls.get(keyOf(t));
     return {
       repo: t.repo, number: t.number, title: t.title, state: t.merged_at ? 'merged' : t.state, draft: !!p?.draft,
-      decision: p?.review_decision ?? null, headRef: p?.head_ref ?? null, headSha: p?.head_sha ?? null,
+      decision: p?.review_decision ?? null, headRef: p?.head_ref ?? null, headSha: p?.head_sha ?? null, baseRef: p?.base_ref ?? null,
       threadsUnresolved: p?.detail_at ? p.threads_unresolved ?? 0 : null, detailAt: p?.detail_at ?? null,
+      checks: p?.checks ?? null, mergeable: p?.mergeable ?? null,
     };
   };
   const cards: CardLine[] = [], missing: Ref[] = [];
@@ -130,7 +133,7 @@ export function cardLines(config: Config, c: CardLine): string[] {
   for (const p of c.prs) {
     const detail = p.detailAt
       ? [p.decision ?? 'no decision', `head ${p.headRef ?? '?'}@${(p.headSha ?? '').slice(0, 7)}`,
-        `${p.threadsUnresolved} unresolved thread${p.threadsUnresolved === 1 ? '' : 's'}`]
+        `${p.threadsUnresolved} unresolved thread${p.threadsUnresolved === 1 ? '' : 's'}`, ...prHealth(p)]
       : ['no detail yet'];
     const closes = c.isPr && c.cards.length ? [`for ${c.cards.map(ref).join(', ')}`] : [];
     lines.push(`${' '.repeat(13)}PR ${ref(p)} ${[`${p.state}${p.draft ? ' draft' : ''}`, ...detail, ...closes].join(' · ')}`);

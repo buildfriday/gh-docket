@@ -148,7 +148,7 @@ export function makeQuery(m: Mirror, options: QueryOptions): Query {
       const p: Pull = {
         repo, number: n, author: r.author, headRef: r.head_ref, headSha: r.head_sha, baseRef: r.base_ref, draft: !!r.draft,
         merged: !!r.merged, reviewDecision: r.review_decision, threadsUnresolved: r.threads_unresolved ?? 0,
-        detailAt: r.detail_at, detailError: r.detail_error,
+        detailAt: r.detail_at, detailError: r.detail_error, checks: r.checks, mergeable: r.mergeable,
       };
       return p;
     },

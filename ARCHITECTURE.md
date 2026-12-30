@@ -18,6 +18,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/mirror/github.ts` | The GitHub client: quota floor, back-off, the reader check, the mutation guard. |
 | `src/mirror/feeds.ts`, `ingest.ts` | REST list feeds and the upserts they feed. |
 | `src/mirror/detail.ts` | PR detail over GraphQL: the open-PR scan, thread resolution, detail batches. |
+| `src/mirror/checks.ts` | Whether each open PR's checks pass and whether it merges cleanly. |
 | `src/mirror/board.ts` | One Projects v2 status field. |
 | `src/mirror/assignments.ts` | Who assigned whom: the issue-events feed and the timeline reads that cover history before it. |
 | `src/mirror/probes.ts`, `probe-phase.ts`, `branch-answers.ts` | Probes: GETs that owed kinds declare. |
@@ -48,7 +49,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
    - **Head feeds** (REST): issues, comments and review comments per repo, plus one-time seeds (every open thread, any lists packs declare, and every thread with a milestone).
    - **Assignments** (REST): each repo's issue-events feed, for its assigned and unassigned events (below).
    - **The board** (GraphQL): a two-day incremental pull every pass, plus an hourly full pull that removes items gone from the board.
-   - **The open-PR scan and detail** (GraphQL).
+   - **The open-PR scan and detail** (GraphQL), and beside them each open PR's checks and mergeability.
    - **The decisive recheck** (REST): every probe answer that decided `owed.who`'s list last time. The probe step works the list out from the new rows and asks anything else that decides it now.
 3. **Rereads.** Threads whose stored row other facts contradict, read one at a time (below).
 4. **Assignment history** (GraphQL): the timelines of open cards assigned to the people owed reports on whose assignment no stored event explains.
@@ -85,6 +86,8 @@ The REST feeds don't move when a review is dismissed or a thread is resolved, so
 - **The open-PR scan** reads every open PR's head, review decision, draft flag and counts (one GraphQL page for most repos; a large repo is walked from both ends until the walks meet) and compares them with the store.
 - **Thread resolution** asks, by node id, about every thread the store holds as unresolved.
 - **Detail** is read in GraphQL batches for each PR either check flags: reviews, review threads, the last 40 commits, review requests with when they were made, and closing references.
+
+**Checks and mergeability** move without the PR's `updatedAt`, so every pass reads both for every open PR, as one word each: which check failed is `gh pr checks`. They are their own read (`checks.ts`), never part of the scan. Working mergeability out is slow (7.4 s for a page of 100 PRs just after the base branch moved, against GitHub's 10 s limit), and owed can't answer without the scan. Each answer belongs to the head it was read for, so a push clears it. Null means not known and is shown as unknown: GitHub is still working it out, the field failed, or the read has failed for 15 minutes. Checks finishing gives the PR a new sequence, so `cards --wait` returns on it. A change in mergeability doesn't, because one merge into the base changes every PR there at once.
 
 A partial answer never deletes a stored fact. Only `NOT_FOUND` means a PR is gone, a capped list only adds, and a field error fails that PR's read instead of storing nulls.
 
@@ -129,7 +132,7 @@ For a **manual live comparison**, build first and run `node scripts/compare-gh.m
 - **One snapshot.** All kinds, and every person in `--team`, read one transaction. Reads are memoized across kinds and people and frozen, so a kind that sorts a shared list in place throws instead of reordering the next one's.
 - **Sections.** `owed` (do it), `unknown` (can't tell yet, for example a probe never answered), and `backlog` (past a window such as `reviewDays`, an open card assigned to you that nothing lists, or a requested review whose author pushed after you asked for changes and hasn't asked again; newest first, each with its date).
 - **One item per piece of feedback.** Items in one `family` (a comment, a review) collapse to the highest-priority kind, and an item can `claim` other families. A live item always beats a backlog one. A kind that `yields` (the assigned-card kind) isn't listed for a card another kind lists, directly or through its linked PR.
-- **Coverage** checks every source the kinds rest on, for every repo that counts: feeds caught up within `freshnessMs`, one-time seeds finished, readable repos, the board's last full pull under 3 hours old, the scan and detail for repos with open PRs.
+- **Coverage** checks every source the kinds rest on, for every repo that counts: feeds caught up within `freshnessMs`, one-time seeds finished, readable repos, the board's last full pull under 3 hours old, the scan and detail for repos with open PRs, and the checks read there for a kind that needs it.
 - **Evidence.** Every probe answer a kind reads, whether it lists an item or keeps one off the list, is evidence. Its age counts. The scheduled pass rechecks `owed.who`'s evidence every time, and a read whose evidence is older than `freshnessMs` runs a probes-only pass first. An item resting on an answer that is still too old is marked STALE, and `owed` exits 2.
 - **The local join** is an optional command that adds facts only one machine knows (a local branch, a session's state) beside each item. It can't change an answer, and a failed join never fails `owed`.
 

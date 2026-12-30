@@ -45,3 +45,13 @@ export function cardProblems(
 }
 
 export const day = (iso: string | null | undefined): string => iso ? iso.slice(5, 16).replace('T', ' ') : '?';
+
+const CHECKS: Record<string, string> = {
+  SUCCESS: 'checks pass', FAILURE: 'checks failing', ERROR: 'checks failing', PENDING: 'checks running', EXPECTED: 'checks running', NONE: 'no checks',
+};
+/** An open PR's checks and whether it merges cleanly, as of the last pass, in words. An answer the mirror lacks says so. */
+export function prHealth(p: { state: string; checks: string | null; mergeable: string | null; baseRef: string | null }): string[] {
+  if (p.state !== 'open') return [];
+  const merge = p.mergeable === 'CONFLICTING' ? `conflicts with ${p.baseRef ?? 'its base'}` : p.mergeable === 'MERGEABLE' ? 'no conflicts' : 'conflicts unknown';
+  return [CHECKS[p.checks ?? ''] ?? 'checks unknown', merge];
+}

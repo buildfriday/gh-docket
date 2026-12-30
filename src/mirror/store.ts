@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import Database from '../db.js';
 
-export const SCHEMA = 6;
+export const SCHEMA = 7;
 
 /**
  * Who assigned or unassigned whom on a thread, and when: the repo issue-events feed and the timeline repair both write
@@ -47,6 +47,8 @@ CREATE TRIGGER fts_review_ad AFTER DELETE ON review BEGIN DELETE FROM fts WHERE 
 
 /** Schema steps, run once by the writer under the lock. Readers never migrate. */
 const MIGRATIONS: Record<number, string> = {
+  // Empty until the next pass reads every open PR's (checks.ts); null reads as unknown until then.
+  7: 'ALTER TABLE pull ADD COLUMN checks TEXT; ALTER TABLE pull ADD COLUMN mergeable TEXT;',
   // Milestone and issue type come with every REST issue payload, but rows stored before this step have neither, and no
   // stored payload to fill them from. Open threads are read again by running the open seed once more; the milestone
   // seed (milestones:<repo>, in sync.ts) lists every thread that has a milestone, open or closed.
@@ -100,7 +102,7 @@ CREATE INDEX review_comment_created ON review_comment (created_at);
 CREATE TABLE pull (repo TEXT NOT NULL, number INTEGER NOT NULL, node_id TEXT, author TEXT, head_ref TEXT, head_sha TEXT, base_ref TEXT,
   draft INTEGER, state TEXT, merged INTEGER, merged_at TEXT, review_decision TEXT, updated_at TEXT,
   reviews_total INTEGER, threads_total INTEGER, threads_unresolved INTEGER, detail_at TEXT, detail_error TEXT, seq INTEGER NOT NULL,
-  PRIMARY KEY (repo, number));
+  checks TEXT, mergeable TEXT, PRIMARY KEY (repo, number));
 CREATE TABLE pr_commit (repo TEXT, number INTEGER, oid TEXT, position INTEGER, author TEXT, committed_at TEXT, authored_at TEXT,
   parents INTEGER, headline TEXT, PRIMARY KEY (repo, number, oid));
 CREATE TABLE review (id INTEGER PRIMARY KEY, node_id TEXT, repo TEXT NOT NULL, number INTEGER NOT NULL, author TEXT, author_type TEXT,

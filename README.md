@@ -38,7 +38,7 @@ The collector and every read use a client that sends GET requests and GraphQL qu
 | `gh-docket owed [--who LOGIN] [--team]` | What a person, or each person on a roster, owes others, grouped by next action. |
 | `gh-docket owed --full`, `gh-docket owed N N…` | The same list, or only those cards, ready to act on: each message whole, a review's open comments on the code, the last things said since, and where each PR stands. |
 | `gh-docket card N` | A card or PR and everything linked to it as one read: body, comments, reviews, open threads, commits, board status and moves, milestone and issue type. A clipped body names the read that prints it whole, and the last line is the `--since` read that shows only what changes next. |
-| `gh-docket cards N N…` | Many cards, one line each: state, column, assignees, milestone, labels, and each linked PR's state, decision, head and open threads. `--since TOKEN --wait SEC` returns when one of them moves; the last line is that read, filled in. |
+| `gh-docket cards N N…` | Many cards, one line each: state, column, assignees, milestone, labels, and each linked PR's state, decision, head, open threads, checks and conflicts. `--since TOKEN --wait SEC` returns when one of them moves; the last line is that read, filled in. |
 | `gh-docket list --status TEXT --assignee none` | The open cards matching every filter given (column, assignee, milestone, label, state, repo, PRs or issues), one line each. Exits 2, naming the source, while a source the list rests on isn't whole. |
 | `gh-docket comment ID\|URL` | One comment, its body exactly as GitHub gave it, with author, thread and times. `--refresh` reads it from GitHub. |
 | `gh-docket issue N` | One thread as JSON, with a reader token for `--since` deltas. |

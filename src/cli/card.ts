@@ -8,7 +8,7 @@ import { ensureFresh, feedAgeMs } from './fresh.js';
 import { age } from './common.js';
 import { invokedName } from './help.js';
 import type { Run } from './common.js';
-import { cardProblems, day, milestoneOf, milestonesSeeded, shortRef } from './reads.js';
+import { cardProblems, day, milestoneOf, milestonesSeeded, prHealth, shortRef } from './reads.js';
 
 export const clean = (s: string | null | undefined) => (s ?? '')
   .replace(/\r/g, '')
@@ -78,7 +78,7 @@ export function cardData(m: Mirror, config: Config, repo: string, number: number
         id: r.id as number, author: r.author, state: r.state, at: r.submitted_at, commit: r.commit_oid,
         onHead: !!p?.head_sha && r.commit_oid === p.head_sha, body: clean(r.body), url: r.html_url,
       })),
-      openThreads, threadsUnresolved: p?.threads_unresolved ?? null,
+      openThreads, threadsUnresolved: p?.threads_unresolved ?? null, checks: (p?.checks ?? null) as string | null, mergeable: (p?.mergeable ?? null) as string | null,
       commits: commits.map(c => ({ oid: c.oid, at: c.committed_at, author: c.author, merge: c.parents > 1, headline: c.headline })),
     };
   });
@@ -144,7 +144,8 @@ function cardText(config: Config, data: CardData, after: number, full: boolean, 
     const requested = p.requested.length ? ` · requested ${p.requested.join(', ')}` : '';
     const title = p.number !== c.number ? ` · ${p.title}` : '';
     out.push('');
-    out.push(`── PR ${ref(p)} ${state} · ${branch} · ${p.reviewDecision ?? 'no decision'}${requested}${title}`);
+    const health = p.detailAt ? prHealth(p).map(h => ` · ${h}`).join('') : '';
+    out.push(`── PR ${ref(p)} ${state} · ${branch} · ${p.reviewDecision ?? 'no decision'}${requested}${health}${title}`);
     if (!p.detailAt) out.push('   (no PR detail yet)');
     for (const r of p.reviews) {
       const head = r.onHead ? ' (head)' : '';

@@ -17,6 +17,13 @@ export interface Pull {
   repo: string; number: number; author: string | null; headRef: string | null; headSha: string | null; baseRef: string | null;
   draft: boolean; merged: boolean; reviewDecision: string | null; threadsUnresolved: number;
   detailAt: string | null; detailError: string | null;
+  /**
+   * An open PR's checks on its head, as a whole: SUCCESS, FAILURE, ERROR, PENDING, EXPECTED, or NONE when it has none.
+   * Null when not known, which is never "passing". A kind that reads it needs 'checks'.
+   */
+  checks: string | null;
+  /** MERGEABLE or CONFLICTING, against `baseRef`. Null when not known, as for some minutes after the base moves. Needs 'checks'. */
+  mergeable: string | null;
 }
 export interface Review {
   id: number; repo: string; number: number; author: string | null; state: string; body: string;
@@ -148,7 +155,7 @@ export interface Kind {
   title: string;
   next: string;
   section?: Section;
-  /** Sources this kind's answer depends on: 'issues', 'comments', 'review_comments', 'detail', 'board', 'assignments', 'probes'. */
+  /** Sources this kind's answer depends on: 'issues', 'comments', 'review_comments', 'detail', 'checks', 'board', 'assignments', 'probes'. */
   needs?: string[];
   priority?: number;
   /**

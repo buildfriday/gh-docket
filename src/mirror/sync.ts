@@ -8,6 +8,7 @@ import {
 } from './feeds.js';
 import type { Feed, SeedQuery } from './feeds.js';
 import { scanOpen, staleFromScan, fetchDetail, resolvedSince, BATCH } from './detail.js';
+import { readChecks, storeChecks, forgetOldChecks } from './checks.js';
 import { syncBoard } from './board.js';
 import { listOf, probePhase, recheckLast } from './probe-phase.js';
 import { pool } from './pool.js';
@@ -322,8 +323,25 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
               log(`scan:${repo}: ${(e as Error).message}`);
             }
           };
+          // Checks and mergeability are read beside the scan and stored after it, when a PR opened or pushed to since the
+          // last pass has its row. Their failure is their own: the scan and detail stand without them.
+          const withChecks = async (repo: string) => {
+            if (Date.now() >= deadline || unreadable.has(repo)) return;
+            const reading = readChecks(gh, repo).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
+            await scanAndDetail(repo);
+            const read = await reading;
+            if (read instanceof QuotaError) throw read;
+            if (read instanceof Error) {
+              recordError(m!, `checks:${repo}`, read);
+              forgetOldChecks(m!, repo);
+              log(`checks:${repo}: ${read.message}`);
+            } else {
+              storeChecks(m!, repo, read);
+              recordRun(m!, `checks:${repo}`, read.length, null);
+            }
+          };
           // The thread check writes to the store: wait for it even when a scan fails.
-          try { await pool(withPrs, 3, scanAndDetail); } finally { await threadsDone.catch(() => {}); }
+          try { await pool(withPrs, 3, withChecks); } finally { await threadsDone.catch(() => {}); }
           await threadsDone;
         });
 

@@ -43,12 +43,14 @@ export const COMMANDS: CommandHelp[] = [
   {
     name: 'cards', usage: 'gh-docket cards TARGET... | - [--since TOKEN [--wait SEC]] [--json] [--no-sync]',
     about: 'Many cards as one read, one line each: state, board column, assignees, milestone, issue type and labels, '
-      + 'then a line per linked PR (for a PR, itself): state, review decision, head and unresolved threads. '
+      + 'then a line per linked PR (for a PR, itself): state, review decision, head, unresolved threads, and for an open one '
+      + 'whether its checks pass and what it conflicts with. Those two are as old as the data: before merging, ask gh pr checks. '
       + 'TARGET takes the forms card does; - reads them from stdin, separated by spaces, commas or lines. '
       + 'The last line is the read that shows only what changes after this one.',
     flags: [
       ['--since TOKEN', 'only the cards where something moved since the read that printed TOKEN: the thread, a comment, '
-        + 'a review, a review thread or comment, a PR\'s detail or the board, on the card or a thread linked to it. '
+        + 'a review, a review thread or comment, a PR\'s detail, its checks finishing, or the board, on the card or a thread '
+        + 'linked to it. A conflict coming or going isn\'t a move. '
         + 'A token from another list of cards is refused'],
       ['--wait SEC', 'with --since, read the store again every 2 s until a card moves or SEC pass, then print the delta '
         + '(empty when nothing moved) and a new token. Makes no GitHub request: run the scheduled sync'],
@@ -318,7 +320,7 @@ export function rootHelp(name = 'gh-docket'): string {
     '',
     'N: a number, #N, REPO#N, OWNER/REPO#N or a URL. ITEM: an id from owed --json. COMMENT: id or URL.',
     `gh syntax: ${name} issue view N or ${name} pr view N --json FIELDS. See ${name} pr --help.`,
-    `Not in the mirror: diffs, CI runs and checks, file contents. ${name} pr diff N, pr checks N and run view go to gh.`,
+    `Not in the mirror: diffs, CI runs, which check failed, file contents. ${name} pr diff N, pr checks N and run view go to gh.`,
     `\`${name} CMD --help\` shows one command. Config: $GH_DOCKET_CONFIG; writes need its write block.`,
     'Exit codes: 0 current and complete · 2 answered, but stale or incomplete (it says what) · 1 error',
   ].join('\n');

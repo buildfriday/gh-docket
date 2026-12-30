@@ -164,3 +164,17 @@ it('--wait with nothing moving returns when the time is up with an empty delta, 
   // A sync takes the writer lock first, which creates its file.
   expect(fs.existsSync(`${config.store}.lock`)).toBe(false);
 });
+
+it("says how an open PR's checks stand and what it conflicts with, says so when it doesn't know, and leaves both off a closed one", async () => {
+  const { config, m } = fixture();
+  for (const n of [1, 2, 3, 4]) pr(m, n);
+  m.run("UPDATE pull SET base_ref='main'");
+  m.run("UPDATE pull SET checks='FAILURE', mergeable='CONFLICTING' WHERE number=1");
+  m.run("UPDATE pull SET checks='SUCCESS', mergeable='MERGEABLE' WHERE number=2");
+  m.run("UPDATE thread SET state='closed' WHERE number=4");
+  m.close();
+  const { code, text } = await read(config, { refs: ['1', '2', '3', '4'].map(n => `widgets#${n}`), json: false });
+  expect(code).toBe(0);
+  const ends = text.split('\n').filter(l => /^ +PR /.test(l)).map(l => l.split('0 unresolved threads')[1]);
+  expect(ends).toEqual([' · checks failing · conflicts with main', ' · checks pass · no conflicts', ' · checks unknown · conflicts unknown', '']);
+});

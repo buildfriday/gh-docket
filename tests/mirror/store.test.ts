@@ -15,14 +15,17 @@ it('migrates a store at schema 5: rows stay with no milestone or type yet, and o
   const m = Mirror.writer(f);
   m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,5,5,0,'open','Card','rev-b',?,?,'u',?)`, REPO, T, T, m.next());
   m.run('INSERT INTO source (key, cursor, page, done) VALUES (?,?,1,1), (?,?,1,0)', `open:${REPO}`, T, `issues:${REPO}`, T);
-  // Schema 5 is this schema without the three thread columns.
+  m.run("INSERT INTO pull (repo, number, head_sha, state, seq) VALUES (?,6,'h1','OPEN',?)", REPO, m.next());
+  // Schema 5 is this schema without the three thread columns and the two pull ones.
   m.db.exec(`ALTER TABLE thread DROP COLUMN milestone_number; ALTER TABLE thread DROP COLUMN milestone_title;
-    ALTER TABLE thread DROP COLUMN issue_type; UPDATE meta SET value='5' WHERE key='schema';`);
+    ALTER TABLE thread DROP COLUMN issue_type; ALTER TABLE pull DROP COLUMN checks; ALTER TABLE pull DROP COLUMN mergeable;
+    UPDATE meta SET value='5' WHERE key='schema';`);
   m.close();
-  expect(() => Mirror.reader(f)).toThrow('Mirror schema 5 is not 6; run gh-docket sync to migrate');
+  expect(() => Mirror.reader(f)).toThrow('Mirror schema 5 is not 7; run gh-docket sync to migrate');
   Mirror.writer(f).close();
   const r = Mirror.reader(f);
-  expect(r.meta('schema')).toBe('6');
+  expect(r.meta('schema')).toBe('7');
+  expect(r.all('SELECT number, head_sha, checks, mergeable FROM pull')).toEqual([{ number: 6, head_sha: 'h1', checks: null, mergeable: null }]);
   expect(r.all('SELECT number, title, milestone_number, milestone_title, issue_type FROM thread'))
     .toEqual([{ number: 5, title: 'Card', milestone_number: null, milestone_title: null, issue_type: null }]);
   expect(r.all('SELECT key, cursor, done FROM source ORDER BY key'))

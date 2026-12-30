@@ -51,6 +51,7 @@ function reviewedPr() {
 
 it('shows the whole message, only what is still open on the code, what people said since, and where the PR stands', async () => {
   reviewedPr();
+  m.run("UPDATE pull SET base_ref='main', checks='FAILURE', mergeable='CONFLICTING'");
   comment(5, 60, 'dev-c', 'Before the review', ago(20));
   comment(5, 61, 'build[bot]', 'Bot noise', ago(2), 'Bot');
   const text = await run('--full');
@@ -59,7 +60,7 @@ it('shows the whole message, only what is still open on the code, what people sa
   expect(text).not.toMatch(/Already settled|Bot noise|Before the review/);
   expect(text).toMatch(/since then:\n +3h rev-b: One more thought/);
   // The later comment leaves the request for changes standing.
-  expect(text).toMatch(/PR #5 open · CHANGES_REQUESTED · head fix@abcdef1 · 1 unresolved thread · review asked of rev-c · rev-b changes requested 10h ago/);
+  expect(text).toMatch(/PR #5 open · CHANGES_REQUESTED · head fix@abcdef1 · 1 unresolved thread · checks failing · conflicts with main · review asked of rev-c · rev-b changes requested 10h ago/);
 });
 
 it('with cards named, shows only those and says which are not on the list', async () => {

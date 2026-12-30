@@ -48,6 +48,7 @@ export function coverage(
       for (const r of repos) keys.push(`${need}:${r}`);
       keys.push('assignment-history');
     }
+    else if (need === 'checks') for (const r of repos) { if (withPrs.has(r)) keys.push(`checks:${r}`); }
     else if (need === 'detail') {
       keys.push('threads');
       for (const r of repos) { if (withPrs.has(r)) keys.push(`scan:${r}`, `detail:${r}`); }

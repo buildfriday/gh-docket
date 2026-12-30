@@ -33,22 +33,27 @@ export interface ScanRow {
 }
 
 /**
- * The light scan of every open PR: head, review state and counts, compared with the store. Dismissing a
- * review does not move the issue feed; this catches it. Thread resolution is checked by unresolvedNow,
- * which costs a fraction of reading every thread here (2.1s against 4.5s per 100 PRs on a large repo).
+ * Every open PR in a repo, `fields` of each, a page at a time to `read` with that page's field errors.
  * One page oldest-first answers most repos. A repo with more open PRs is also walked newest-first, at the same
  * time, and each walk stops when it reaches a PR the other has read: the two have met.
  */
-export async function scanOpen(gh: GitHub, repo: string): Promise<ScanRow[]> {
+export async function walkOpen(
+  gh: GitHub, repo: string, options: { fields: string; size: number; attempts?: number }, read: (nodes: any[], errors: any[]) => void,
+): Promise<void> {
   const { owner, name } = split(repo);
-  const rows = new Map<number, ScanRow>();
   const seenBy = { ASC: new Set<number>(), DESC: new Set<number>() };
-  const page = async (direction: 'ASC' | 'DESC', after: string | null) => {
-    const { data } = await gh.graphql(`query($owner:String!,$name:String!,$after:String){ repository(owner:$owner,name:$name){
-      pullRequests(states: OPEN, first: 100, after: $after, orderBy: { field: CREATED_AT, direction: ${direction} }) {
+  const ask = async (direction: 'ASC' | 'DESC', after: string | null) => {
+    const query = `query($owner:String!,$name:String!,$after:String){ repository(owner:$owner,name:$name){
+      pullRequests(states: OPEN, first: ${options.size}, after: $after, orderBy: { field: CREATED_AT, direction: ${direction} }) {
         pageInfo { hasNextPage endCursor }
-        nodes { number headRefOid updatedAt reviewDecision isDraft reviews { totalCount } reviewThreads { totalCount } } } } }`,
-      { owner, name, after });
+        nodes { ${options.fields} } } } }`;
+    for (let left = options.attempts ?? 1; ; left--) {
+      try { return await gh.graphql(query, { owner, name, after }); }
+      catch (e) { if (e instanceof QuotaError || left <= 1) throw e; }
+    }
+  };
+  const page = async (direction: 'ASC' | 'DESC', after: string | null) => {
+    const { data, errors } = await ask(direction, after);
     const conn = data?.repository?.pullRequests;
     if (!conn) throw new Error(`no pullRequests for ${repo}`);
     const other = seenBy[direction === 'ASC' ? 'DESC' : 'ASC'];
@@ -56,14 +61,29 @@ export async function scanOpen(gh: GitHub, repo: string): Promise<ScanRow[]> {
     for (const n of conn.nodes) {
       if (other.has(n.number)) met = true;
       seenBy[direction].add(n.number);
-      rows.set(n.number, { number: n.number, headRefOid: n.headRefOid, updatedAt: n.updatedAt, reviewDecision: n.reviewDecision,
-        isDraft: n.isDraft, reviews: n.reviews.totalCount, threads: n.reviewThreads.totalCount, unresolved: null });
     }
+    read(conn.nodes, errors);
     return met || !conn.pageInfo.hasNextPage ? null : conn.pageInfo.endCursor as string;
   };
   const walk = async (direction: 'ASC' | 'DESC', after: string | null) => { while (after) after = await page(direction, after); };
   const next = await page('ASC', null);
   if (next) await Promise.all([walk('ASC', next), (async () => walk('DESC', await page('DESC', null)))()]);
+}
+
+/**
+ * The light scan of every open PR: head, review state and counts, compared with the store. Dismissing a
+ * review does not move the issue feed; this catches it. Thread resolution is checked by unresolvedNow,
+ * which costs a fraction of reading every thread here (2.1s against 4.5s per 100 PRs on a large repo).
+ */
+export async function scanOpen(gh: GitHub, repo: string): Promise<ScanRow[]> {
+  const rows = new Map<number, ScanRow>();
+  const fields = 'number headRefOid updatedAt reviewDecision isDraft reviews { totalCount } reviewThreads { totalCount }';
+  await walkOpen(gh, repo, { fields, size: 100 }, nodes => {
+    for (const n of nodes) {
+      rows.set(n.number, { number: n.number, headRefOid: n.headRefOid, updatedAt: n.updatedAt, reviewDecision: n.reviewDecision,
+        isDraft: n.isDraft, reviews: n.reviews.totalCount, threads: n.reviewThreads.totalCount, unresolved: null });
+    }
+  });
   return [...rows.values()];
 }
 
@@ -202,6 +222,7 @@ export async function fetchDetail(
 function storeDetail(m: Mirror, repo: string, pr: any, reviews: any[], threads: any[], branchPattern: RegExp | null): void {
   const n = pr.number;
   const unresolved = threads.filter(t => !t.isResolved).length;
+  // Checks and mergeability (checks.ts) belong to the head they were read for, so a push or a close clears them.
   m.run(`INSERT INTO pull (repo,number,node_id,author,head_ref,head_sha,base_ref,draft,state,merged,merged_at,review_decision,
       updated_at,reviews_total,threads_total,threads_unresolved,detail_at,detail_error,seq)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)
@@ -209,7 +230,9 @@ function storeDetail(m: Mirror, repo: string, pr: any, reviews: any[], threads: 
     head_sha=excluded.head_sha,base_ref=excluded.base_ref,draft=excluded.draft,state=excluded.state,merged=excluded.merged,
     merged_at=excluded.merged_at,review_decision=excluded.review_decision,updated_at=excluded.updated_at,
     reviews_total=excluded.reviews_total,threads_total=excluded.threads_total,
-    threads_unresolved=excluded.threads_unresolved,detail_at=excluded.detail_at,detail_error=NULL,seq=excluded.seq`,
+    threads_unresolved=excluded.threads_unresolved,detail_at=excluded.detail_at,detail_error=NULL,seq=excluded.seq,
+    checks=CASE WHEN excluded.state='OPEN' AND excluded.head_sha IS pull.head_sha THEN pull.checks END,
+    mergeable=CASE WHEN excluded.state='OPEN' AND excluded.head_sha IS pull.head_sha AND excluded.base_ref IS pull.base_ref THEN pull.mergeable END`,
     repo, n, pr.id, actorLogin(pr.author), pr.headRefName, pr.headRefOid, pr.baseRefName, pr.isDraft ? 1 : 0, pr.state, pr.merged ? 1 : 0,
     pr.mergedAt ?? null, pr.reviewDecision ?? null, pr.updatedAt, pr.reviews.totalCount, pr.reviewThreads.totalCount, unresolved,
     now(), m.next());

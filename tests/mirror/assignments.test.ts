@@ -36,9 +36,10 @@ describe('the schema', () => {
     const m = Mirror.writer(f);
     m.run(`INSERT INTO thread (repo, number, id, is_pr, state, title, author, created_at, updated_at, html_url, seq) VALUES (?,5,5,0,'open','Card','rev-b',?,?,'u',?)`, REPO, base, base, m.next());
     m.run(`INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (51,?,5,'rev-b','Which build?',?,?,'u',?)`, REPO, base, base, m.next());
-    // Schema 4 is this schema without the two assignment tables and schema 6's thread columns.
+    // Schema 4 is this schema without the two assignment tables, schema 6's thread columns and schema 7's pull ones.
     m.db.exec(`DROP TABLE assignment_event; DROP TABLE assignment_read; ALTER TABLE thread DROP COLUMN milestone_number;
-      ALTER TABLE thread DROP COLUMN milestone_title; ALTER TABLE thread DROP COLUMN issue_type; UPDATE meta SET value='4' WHERE key='schema';`);
+      ALTER TABLE thread DROP COLUMN milestone_title; ALTER TABLE thread DROP COLUMN issue_type;
+      ALTER TABLE pull DROP COLUMN checks; ALTER TABLE pull DROP COLUMN mergeable; UPDATE meta SET value='4' WHERE key='schema';`);
     m.close();
     expect(() => Mirror.reader(f)).toThrow(`Mirror schema 4 is not ${SCHEMA}; run gh-docket sync to migrate`);
     Mirror.writer(f).close();

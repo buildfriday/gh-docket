@@ -1,7 +1,7 @@
 import type { Config } from '../config.js';
 import type { Item, Query, Ref } from '../owed/types.js';
 import { parseTarget } from './tokens.js';
-import { shortRef } from './reads.js';
+import { prHealth, shortRef } from './reads.js';
 import { age } from './common.js';
 import { clean, clip, indent, oneLine } from './card.js';
 import { invokedName } from './help.js';
@@ -9,7 +9,7 @@ import { invokedName } from './help.js';
 export interface Said { author: string | null; at: string; url: string | null; body: string }
 export interface PrState {
   repo: string; number: number; state: 'open' | 'closed' | 'merged'; draft: boolean; decision: string | null; headRef: string | null; headSha: string | null;
-  threadsUnresolved: number | null; waitingOn: string[];
+  baseRef: string | null; checks: string | null; mergeable: string | null; threadsUnresolved: number | null; waitingOn: string[];
   /** Each reviewer's latest review, newest first. A comment doesn't replace an approval or a request for changes, as on GitHub. */
   reviews: Array<{ author: string | null; state: string; at: string | null }>;
 }
@@ -38,6 +38,7 @@ function prState(q: Query, r: Ref): PrState {
   }
   return {
     ...r, state: t.mergedAt ? 'merged' : t.state, draft: !!p?.draft, decision: p?.reviewDecision ?? null, headRef: p?.headRef ?? null, headSha: p?.headSha ?? null,
+    baseRef: p?.baseRef ?? null, checks: p?.checks ?? null, mergeable: p?.mergeable ?? null,
     threadsUnresolved: p?.detailAt ? p.threadsUnresolved : null, waitingOn: q.reviewRequests(r.repo, r.number),
     reviews: [...latest.values()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '')),
   };
@@ -89,7 +90,7 @@ export function detailLines(config: Config, item: Item, d: ItemDetail, now: numb
   }
   for (const p of d.prs) {
     const facts = p.threadsUnresolved === null ? ['no detail yet'] : [
-      p.decision ?? 'no decision', `head ${p.headRef ?? '?'}@${(p.headSha ?? '').slice(0, 7)}`, `${p.threadsUnresolved} unresolved thread${p.threadsUnresolved === 1 ? '' : 's'}`,
+      p.decision ?? 'no decision', `head ${p.headRef ?? '?'}@${(p.headSha ?? '').slice(0, 7)}`, `${p.threadsUnresolved} unresolved thread${p.threadsUnresolved === 1 ? '' : 's'}`, ...prHealth(p),
       p.waitingOn.length ? `review asked of ${p.waitingOn.join(', ')}` : null,
       p.reviews.length ? p.reviews.map(r => `${r.author ?? '?'} ${r.state.toLowerCase().replace('_', ' ')}${r.at ? ` ${age(now - Date.parse(r.at))} ago` : ''}`).join(', ') : null,
     ].filter((f): f is string => !!f);
