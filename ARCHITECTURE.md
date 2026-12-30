@@ -49,7 +49,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
    - **Assignments** (REST): each repo's issue-events feed, for its assigned and unassigned events (below).
    - **The board** (GraphQL): a two-day incremental pull every pass, plus an hourly full pull that removes items gone from the board.
    - **The open-PR scan and detail** (GraphQL).
-   - **The decisive recheck** (REST): every probe answer that decides `owed.who`'s list.
+   - **The decisive recheck** (REST): every probe answer that decided `owed.who`'s list last time. The probe step works the list out from the new rows and asks anything else that decides it now.
 3. **Rereads.** Threads whose stored row other facts contradict, read one at a time (below).
 4. **Assignment history** (GraphQL): the timelines of open cards assigned to the people owed reports on whose assignment no stored event explains.
 5. **Probes.** New questions first, then rechecks of older answers, within `maxProbes`.

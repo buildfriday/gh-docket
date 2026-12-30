@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Mirror } from '../../src/mirror/store.js';
 import { GitHub } from '../../src/mirror/github.js';
-import { probePhase } from '../../src/mirror/probe-phase.js';
+import { probePhase, recheckLast } from '../../src/mirror/probe-phase.js';
 import { runProbes } from '../../src/mirror/probes.js';
 import { loadConfig, resolveConfig } from '../../src/config.js';
 import { computeOwed, checkedAt } from '../../src/owed/engine.js';
@@ -73,6 +73,37 @@ it('stores only the statuses a probe declares as answers; a 403 is an error and 
   expect(checkedAt(m, ['reactions:comment:7'])).toBeNull();
   expect(m.get('SELECT status, error FROM probe WHERE key=?', 'branch:gone')).toEqual({ status: 404, error: null });
   expect(checkedAt(m, ['branch:gone'])).not.toBeNull();
+  m.close();
+});
+
+it("asks what decided the list last time before working it out, once, and then whatever else decides it now", async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-docket-probe-last-')); dirs.push(d);
+  const config = resolveConfig({ ...loadConfig(), store: path.join(d, 'github.sqlite'), owed: { ...loadConfig().owed, who: 'dev-a', packs: [] } });
+  const m = Mirror.writer(config.store);
+  let asks = ['first'], workedOut = 0, calls: string[] = [];
+  const kind = { id: 'reads-asks', title: 'Reads asks', next: 'look',
+    // The answer to 'second' names another question.
+    probes: () => { workedOut++; return [...asks, ...(m.get("SELECT 1 FROM probe WHERE key='second'") ? ['third'] : [])].map(key => ({ key, path: `repos/${REPO}/${key}`, ok: [404] })); },
+    run(q: Parameters<typeof loaded.kinds[number]['run']>[0]) { for (const key of asks) q.probe(key); return []; } };
+  const kinds = { ...loaded, kinds: [kind] };
+  const fetch = (async (input: string | URL | Request) => {
+    calls.push(new URL(String(input)).pathname.replace(`/repos/${REPO}/`, ''));
+    return Response.json({ message: 'Not Found' }, { status: 404, headers: { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 3600) } });
+  }) as typeof globalThis.fetch;
+  const gh = new GitHub({ token: () => 'fixture', reader: 'reader-bot', floor: 0, fetch });
+  /** The two halves of a scheduled pass, each with what it asked and how often it worked the declared probes out. */
+  const pass = async () => {
+    m.run("UPDATE probe SET fetched_at='2026-01-01T00:00:00Z'");
+    const half = async (run: () => Promise<unknown>) => { calls = []; workedOut = 0; await run(); return { calls: [...calls], workedOut }; };
+    return [await half(() => recheckLast(m, gh, config, kinds, ['dev-a'], Date.now() + 10_000)),
+      await half(() => probePhase(m, gh, config, kinds, { deadline: Date.now() + 10_000, warmFor: 'dev-a' }))];
+  };
+  await pass();
+  expect(await pass()).toEqual([{ calls: ['first'], workedOut: 0 }, { calls: [], workedOut: 1 }]);
+  asks = ['first', 'second'];
+  expect((await pass()).map(h => h.calls)).toEqual([['first'], ['second', 'third']]);
+  expect((await pass()).map(h => h.calls.sort())).toEqual([['first', 'second'], ['third']]);
+  expect(m.all('SELECT key, status, error FROM probe ORDER BY key')).toEqual(['first', 'second', 'third'].map(key => ({ key, status: 404, error: null })));
   m.close();
 });
 

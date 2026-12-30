@@ -7,9 +7,12 @@ import type { Loaded } from '../owed/load.js';
 import { computeTeam, queryFor } from '../owed/engine.js';
 
 export interface ProbePhaseResult { probes: number; needed: number; deferred: number; listed: number; listedLeft: number }
-export interface Recheck { listed: number; listedLeft: number; probes: number; spent: number }
+export interface Recheck { listed: number; listedLeft: number; probes: number; spent: number; declared?: Map<string, Probe> }
 
 export const listOf = (who: string | string[] | null | undefined) => (Array.isArray(who) ? who : [who]).filter((w): w is string => !!w);
+
+const peopleFor = (config: Config, who: string[]) => [...new Set([config.owed.who, ...who].filter((w): w is string => !!w).map(w => w.toLowerCase()))];
+const lastList = (who: string[]) => `decisive:${who.map(w => w.toLowerCase()).sort().join(',')}`;
 
 /** Every probe the kinds declare for these people, by key. */
 function declaredFor(m: Mirror, config: Config, loaded: Loaded, people: string[], log: (line: string) => void,
@@ -33,7 +36,7 @@ function declaredFor(m: Mirror, config: Config, loaded: Loaded, people: string[]
 export async function recheckDecisive(m: Mirror, gh: GitHub, config: Config, loaded: Loaded, who: string | string[], deadline: number,
   log: (line: string) => void = () => {}): Promise<Recheck> {
   const listedFor = listOf(who);
-  const people = [...new Set([config.owed.who, ...listedFor].filter((w): w is string => !!w).map(w => w.toLowerCase()))];
+  const people = peopleFor(config, listedFor);
   // Nothing is written between the two, so they share the reads.
   const now = Date.now(), memo = new Map<string, unknown>();
   const byKey = declaredFor(m, config, loaded, people, log, now, memo);
@@ -44,8 +47,26 @@ export async function recheckDecisive(m: Mirror, gh: GitHub, config: Config, loa
     const p = byKey.get(key) ?? m.get<{ key: string; path: string }>('SELECT key, path FROM probe WHERE key=?', key);
     if (p) listed.push(p);
   }
+  m.setMeta(lastList(listedFor), JSON.stringify(listed));
+  // Without a new answer the declared probes are still what they were, and the caller needn't work them out again.
+  const r = await recheck(m, gh, config, listed, deadline);
+  return r.spent ? r : { ...r, declared: byKey };
+}
+
+async function recheck(m: Mirror, gh: GitHub, config: Config, listed: Probe[], deadline: number): Promise<Recheck> {
   const r = await runProbes(m, gh, listed, config.org, deadline, Math.max(config.maxProbes, listed.length), 60_000, Infinity, 10);
   return { listed: listed.length, listedLeft: r.skipped, probes: r.fetched + r.unchanged + r.settled, spent: r.fetched + r.errors };
+}
+
+/**
+ * Recheck the answers that decided these people's lists last time, without working the lists out again. That takes
+ * seconds of processor time, many more on a busy machine, and holds up every request beside it. For a pass whose
+ * probe phase will work them out anyway once the feeds are in, and ask whatever this missed.
+ */
+export async function recheckLast(m: Mirror, gh: GitHub, config: Config, loaded: Loaded, who: string[], deadline: number,
+  log: (line: string) => void = () => {}): Promise<Recheck> {
+  const last = JSON.parse(m.meta(lastList(who)) ?? 'null') as Probe[] | null;
+  return last ? recheck(m, gh, config, last, deadline) : recheckDecisive(m, gh, config, loaded, who, deadline, log);
 }
 
 /**
@@ -70,8 +91,8 @@ export async function probePhase(m: Mirror, gh: GitHub, config: Config, loaded: 
   // Probes answer questions for the configured person and for whoever this sync runs for.
   const listedFor = listOf(options.listedFor);
   const recheckFor = [...new Set([...listedFor, ...listOf(options.warmFor)])];
-  const people = [...new Set([config.owed.who, ...recheckFor].filter((w): w is string => !!w).map(w => w.toLowerCase()))];
-  const declared = () => declaredFor(m, config, loaded, people, log);
+  const people = peopleFor(config, recheckFor);
+  let known: Map<string, Probe> | undefined;
   let budget = config.maxProbes;
 
   if (recheckFor.length) {
@@ -80,10 +101,11 @@ export async function probePhase(m: Mirror, gh: GitHub, config: Config, loaded: 
     out.listedLeft = r.listedLeft;
     out.probes += r.probes;
     budget = Math.max(0, budget - r.spent);
+    known = r.declared;
   }
 
   for (let round = 0; round < 2 && budget > 0 && Date.now() < options.deadline; round++) {
-    const byKey = declared();
+    const byKey = (round === 0 && known) || declaredFor(m, config, loaded, people, log);
     const probes = [...byKey.values()].filter(p => {
       if (round === 0) return true;
       const row = m.get<{ fetched_at: string | null; path: string }>('SELECT fetched_at, path FROM probe WHERE key=?', p.key);

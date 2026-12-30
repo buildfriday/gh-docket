@@ -9,7 +9,7 @@ import {
 import type { Feed, SeedQuery } from './feeds.js';
 import { scanOpen, staleFromScan, fetchDetail, resolvedSince, BATCH } from './detail.js';
 import { syncBoard } from './board.js';
-import { listOf, probePhase, recheckDecisive } from './probe-phase.js';
+import { listOf, probePhase, recheckLast } from './probe-phase.js';
 import { pool } from './pool.js';
 import { repoKey, excludedRepos } from './ingest.js';
 import { walkAssignments, repairAssignments } from './assignments.js';
@@ -222,11 +222,12 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
         };
         // The answers that decide a reader's list are already stored, so their recheck runs beside the feeds
         // instead of after them: run last, it didn't fit a read's 20 s and a five-minute-old mirror exited 2.
-        // The probe phase checks again afterwards for anything the new rows made decisive.
+        // It asks what decided the list last time; the probe phase works the list out afterwards, from the new rows,
+        // and asks anything else that decides it now.
         const recheckFor = [...new Set([...listOf(options.listedFor), ...listOf(options.warmFor)])];
         const decisive = recheckFor.length
           ? timed('recheck', async () => {
-            report.probes += (await recheckDecisive(m!, gh, config, loaded, recheckFor, deadline, log)).probes;
+            report.probes += (await recheckLast(m!, gh, config, loaded, recheckFor, deadline, log)).probes;
           })
           : Promise.resolve();
         const feeds = timed('feeds', () => pool(repos, 6, async repo => {
