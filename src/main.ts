@@ -38,7 +38,7 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
     case 'status': return status(config, run, f.flags.has('json'));
     case 'sync': {
       const budget = Number(flag(f, 'budget') ?? 60) * 1000;
-      const r = await syncPass(config, { budgetMs: budget, waitMs: Math.min(budget, 30_000), backfill: f.flags.has('backfill'),
+      const r = await syncPass(config, { budgetMs: budget, waitMs: Math.min(budget, 30_000), backfill: f.flags.has('backfill'), newRepos: true,
         // Run on a schedule, a sync keeps the configured person's list ready, so their reads never recheck.
         warmFor: config.owed.who, repos: flag(f, 'repo')?.split(','), log: line => process.stderr.write(line + '\n') });
       run.apiCalls += r.apiCalls;

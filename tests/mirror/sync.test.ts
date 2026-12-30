@@ -234,6 +234,37 @@ describe('rows the issue list leaves behind the cursor', () => {
     expect(read(config, 'SELECT state, merged FROM pull WHERE number=5')).toEqual([{ state: 'MERGED', merged: 1 }]);
   });
 
+  it('reads the detail of a PR again when it moves after it closed, once for each move', async () => {
+    const { config, m } = caughtUp([{ number: 5, pr: true, updated: iso(3 * H) }]);
+    const moved = iso(2 * H);
+    m.run("UPDATE thread SET state='closed', updated_at=? WHERE number=5", moved);
+    m.run("UPDATE pull SET state='MERGED', merged=1 WHERE number=5");
+    m.close();
+    let reads = 0;
+    const answer = graphql([], { 5: prDetail(5, { state: 'MERGED', merged: true, reviewDecision: 'APPROVED', updatedAt: moved }) });
+    const gh = fakeGitHub({
+      issues: [{ id: 105, number: 5, state: 'closed', updated_at: moved, closed_at: moved, pr: { merged_at: moved } }, latest],
+      override: (url, init) => { if (String(init?.body).includes('p5: pullRequest')) reads++; return answer(url, init); },
+    });
+    for (let pass = 0; pass < 2; pass++) await syncPass(config, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch });
+    expect(read(config, 'SELECT review_decision FROM pull WHERE number=5')).toEqual([{ review_decision: 'APPROVED' }]);
+    expect(reads).toBe(1);
+  });
+
+  it('reads the history of a repo that joined after setup, and leaves setup itself to backfill', async () => {
+    const { config, m } = caughtUp([]);
+    const both = { ...config, repos: ['acme/widgets', 'acme/late'] };
+    const gh = fakeGitHub({ issues: [latest] });
+    const pass = async () => {
+      await syncPass(both, { budgetMs: 10_000, waitMs: 1_000, fetch: gh.fetch, newRepos: true });
+      return read<{ key: string }>(config, "SELECT key FROM source WHERE key LIKE '%-backfill:acme/late' AND done=1 ORDER BY key").map(r => r.key.split('-')[0]);
+    };
+    expect(await pass()).toEqual([]);
+    for (const f of ['issues', 'comments', 'review_comments']) m.run('INSERT INTO source (key, done) VALUES (?,1)', `${f}-backfill:acme/widgets`);
+    m.close();
+    expect(await pass()).toEqual(['comments', 'issues', 'review_comments']);
+  });
+
   it('reads a thread again when a comment is newer than its row, and never stores an issue that moved elsewhere', async () => {
     // Read once: a second boundary between storing the row and checking it would make two readings differ.
     const stored = iso(3 * H);

@@ -25,6 +25,8 @@ export interface SyncOptions {
   head?: boolean;
   /** Walk backfill cursors and closed-PR detail with whatever time is left. */
   backfill?: boolean;
+  /** Also read the history of a repo that joined the org after the others were backfilled, with the time left. */
+  newRepos?: boolean;
   /** Recheck every probe behind an item owed would list for this person before other probe work. */
   listedFor?: string | string[] | null;
   /**
@@ -344,6 +346,12 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
             for (const n of closed("SELECT number FROM pull WHERE repo=? AND state='OPEN' ORDER BY number DESC")) add(pulls, repo, n);
           }
           for (const { repo, number } of contradicted(m!)) if (repos.includes(repo) && !unreadable.has(repo)) add(threads, repo, number);
+          // A PR that moved after it closed (a late review, its branch deleted) is on no scan either. detail_at, not GitHub's
+          // updatedAt, says whether it was read since, so each move is read once.
+          for (const { repo, number } of m!.all<{ repo: string; number: number }>(`SELECT p.repo, p.number FROM pull p JOIN thread t USING (repo, number)
+            WHERE t.state='closed' AND p.state<>'OPEN' AND p.detail_at < t.updated_at ORDER BY t.updated_at DESC LIMIT ?`, REREAD_CAP)) {
+            if (repos.includes(repo) && !unreadable.has(repo)) add(pulls, repo, number);
+          }
           const failed: string[] = [];
           let read = 0;
           for (const [repo, numbers] of threads) {
@@ -399,9 +407,14 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
     }
 
     mark = Date.now();
-    if (options.backfill && Date.now() < deadline) {
+    // A repo that appears after setup, when nobody runs backfill again, gets its history from the scheduled passes. Before
+    // any repo's history is whole, setup is still going and backfill is the caller's to start.
+    const history = m.all<{ key: string; done: number }>("SELECT key, done FROM source WHERE key LIKE '%-backfill:%'");
+    const whole = (repo: string) => history.filter(s => s.done && s.key.endsWith(`-backfill:${repo}`)).length === 3;
+    const late = options.newRepos && !options.probesOnly && repos.some(whole) ? repos.filter(r => !whole(r)) : [];
+    if ((options.backfill || late.length) && Date.now() < deadline) {
       let done = true;
-      for (const repo of repos) {
+      for (const repo of options.backfill ? repos : late) {
         if (unreadable.has(repo)) continue;
         for (const feed of backfillFeeds(m, repo)) {
           // The backfill stops where the head feed starts, whichever of the two ran first.
@@ -412,7 +425,7 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
       }
       // Closed PRs get detail last, newest first, 5 a query: 20 recent PRs take GitHub about 6 s, more than a
       // backfill pass holds the lock, and 5 take about 1 s, so the deadline check between batches bounds the pass.
-      if (done && Date.now() < deadline) {
+      if (options.backfill && done && Date.now() < deadline) {
         const waiting = new Set([...failedDetail].filter(([, at]) => Date.now() - at < 30 * 60_000).map(([k]) => k));
         const missing = m.all<{ repo: string; number: number }>(`SELECT t.repo, t.number FROM thread t
           LEFT JOIN pull p ON p.repo=t.repo AND p.number=t.number
@@ -431,7 +444,7 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
         }
         if (missing.length || waiting.size) done = false;
       }
-      report.backfillDone = done;
+      if (options.backfill) report.backfillDone = done;
     }
 
     if (m.walBytes() > 64 * 1024 * 1024) { try { m.checkpoint(); } catch { /* readers busy; next pass */ } }
