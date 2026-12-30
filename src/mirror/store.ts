@@ -161,6 +161,9 @@ export class Mirror {
       if (!existsSync(file)) throw new StoreError(`No mirror at ${file}; run gh-docket sync`);
       this.db = new Database(file, { readonly: true, timeout: 5000 });
     }
+    // Read the file through memory. SQLite's own cache is 2 MB, so working out one owed list made 100,000 separate reads
+    // of a 480 MB store: seconds with the file in the OS cache, and far longer when other work has pushed it out.
+    this.db.pragma('mmap_size = 1073741824');
     try {
       const schema = this.meta('schema');
       if (schema !== String(SCHEMA)) throw new StoreError(`Mirror schema ${schema} is not ${SCHEMA}; run gh-docket sync to migrate`);
