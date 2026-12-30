@@ -47,6 +47,7 @@ export async function issue(
   let target: Target;
   try { target = parseTarget(config, options.target); }
   catch (e) {
+    run.problems.push((e as Error).message);
     run.write(JSON.stringify({ source, error: `gh-docket issue: ${(e as Error).message}`, action: 'See gh-docket issue --help' }));
     return 1;
   }
@@ -119,10 +120,13 @@ export async function issue(
         }
         if (refresh) out.refresh = refresh;
         run.write(JSON.stringify(out));
+        if (freshness.stale) run.problems.push(error ?? (ageMs === null ? 'thread never read whole' : 'thread past the freshness window'));
+        else if (options.comments && !complete) run.problems.push('comments not all mirrored');
         return freshness.stale || (options.comments && !complete) || (refresh && !refresh.ok) ? 2 : 0;
       })();
     } finally { m.close(); }
   } catch (e) {
+    run.problems.push(e instanceof Error ? e.message : 'read failed');
     run.write(JSON.stringify({ source, error: e instanceof Error ? e.message : 'read failed', ...(refresh ? { refresh } : {}),
       action: 'Use --refresh for missing or stale data; request a full snapshot for an invalid token' }));
     return 1;

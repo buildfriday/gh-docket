@@ -78,7 +78,11 @@ export function search(config: Config, run: Run, options: { text: string; json: 
   try {
     let hits: Hit[];
     try { hits = searchMirror(m, options.text, options); }
-    catch (e) { run.write(`gh-docket: search syntax: ${(e as Error).message}`); return 1; }
+    catch (e) {
+      run.problems.push(`search syntax: ${(e as Error).message}`);
+      run.write(`gh-docket: search syntax: ${(e as Error).message}`);
+      return 1;
+    }
     if (options.json) { run.write(JSON.stringify(hits)); return 0; }
     if (!hits.length) { run.write('no matches'); return 0; }
     const now = Date.now();

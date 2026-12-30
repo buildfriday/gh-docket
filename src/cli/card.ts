@@ -211,6 +211,7 @@ export async function card(
         withoutDetail: data.prs.filter(p => !p.detailAt).map(p => shortRef(config, p)),
       });
       if (refresh && !refresh.ok) problems.push(`refresh failed: ${refresh.error}`);
+      run.problems.push(...problems, ...(stale ? ['feeds past the freshness window'] : []));
       const code = stale || problems.length ? 2 : 0;
       if (options.json) {
         run.write(JSON.stringify({ ...data, token, dataAgeMs: ageMs, stale, problems, delta: after >= 0, sync, ...(refresh ? { refresh } : {}) }));

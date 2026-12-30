@@ -13,7 +13,11 @@ export interface WriteOptions {
 }
 export const stdin = () => readFileSync(0, 'utf8');
 /** A write prints one JSON object, whatever happened. */
-export const emit = (run: Run, out: Outcome): number => { run.write(JSON.stringify(out.result)); return out.code; };
+export const emit = (run: Run, out: Outcome): number => {
+  if (out.result.message) run.problems.push(out.result.message);
+  run.write(JSON.stringify(out.result));
+  return out.code;
+};
 
 /** `gh-docket post REF --body FILE`: a new comment on a card or PR, as the writer. */
 export async function post(config: Config, run: Run, o: WriteOptions): Promise<number> {

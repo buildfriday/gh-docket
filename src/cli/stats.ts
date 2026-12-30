@@ -2,8 +2,11 @@ import { readFileSync } from 'node:fs';
 import type { Config } from '../config.js';
 import type { Run } from './common.js';
 
-interface Entry { at: string; cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; why?: string }
+interface Entry { at: string; cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; event?: string; why?: string }
 const pct = (sorted: number[], p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] : 0;
+
+/** Sent the caller to gh with no answer. Lines from before `event` was logged: an exit 2 that printed nothing. */
+const refused = (e: Entry) => e.event ? e.event === 'refused' : e.exit === 2 && !e.bytes;
 
 /** Totals from the usage log, per command: how often, how fast, how much output, how old the data, what it cost. */
 export function stats(config: Config, run: Run, options: { json: boolean; days: number }): number {
@@ -21,13 +24,14 @@ export function stats(config: Config, run: Run, options: { json: boolean; days: 
     return {
       cmd, runs: list.length, p50ms: pct(ms, 0.5), p95ms: pct(ms, 0.95), bytes: list.reduce((s, e) => s + e.bytes, 0),
       medianDataAgeMs: ages.length ? pct(ages, 0.5) : null, apiCalls: list.reduce((s, e) => s + e.apiCalls, 0),
-      failures: list.filter(e => e.exit === 1).length, stale: list.filter(e => e.exit === 2).length,
+      failures: list.filter(e => e.exit !== 0 && e.exit !== 2 && !refused(e)).length,
+      stale: list.filter(e => e.exit === 2 && !refused(e)).length, refused: list.filter(refused).length,
     };
   }).sort((a, b) => b.runs - a.runs);
   // Numbers and ages vary per call; without them, one cause reads as one reason.
   const whys = new Map<string, number>();
-  for (const e of entries) if (e.exit === 2 && e.why) {
-    const why = e.why.replace(/\d+/g, 'N');
+  for (const e of entries) if ((e.exit === 2 || refused(e)) && e.why) {
+    const why = `${e.cmd}: ${e.why.replace(/\d+/g, 'N')}`;
     whys.set(why, (whys.get(why) ?? 0) + 1);
   }
   const reasons = [...whys].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([why, runs]) => ({ why, runs }));
@@ -36,17 +40,17 @@ export function stats(config: Config, run: Run, options: { json: boolean; days: 
     return 0;
   }
   run.write(`${entries.length} invocations${entries[0] ? ` since ${entries[0].at.slice(0, 16).replace('T', ' ')}` : ''}`);
-  const widths = [7, 9, 9, 9, 10, 7, 7, 6];
+  const widths = [7, 9, 9, 9, 10, 7, 7, 9, 6];
   /** The command name left-aligned, then each figure right-aligned in its column. */
   const line = (cmd: string, cells: Array<string | number>) => cmd.padEnd(10) + cells.map((c, i) => String(c).padStart(widths[i])).join('');
-  run.write(line('command', ['runs', 'p50 ms', 'p95 ms', 'KB out', 'data age', 'API', 'stale', 'fail']));
+  run.write(line('command', ['runs', 'p50 ms', 'p95 ms', 'KB out', 'data age', 'API', 'stale', 'refused', 'fail']));
   for (const r of rows) {
     const dataAge = r.medianDataAgeMs === null ? '-' : `${Math.round(r.medianDataAgeMs / 1000)}s`;
-    run.write(line(r.cmd, [r.runs, r.p50ms, r.p95ms, Math.round(r.bytes / 1024), dataAge, r.apiCalls, r.stale, r.failures]));
+    run.write(line(r.cmd, [r.runs, r.p50ms, r.p95ms, Math.round(r.bytes / 1024), dataAge, r.apiCalls, r.stale, r.refused, r.failures]));
   }
   if (reasons.length) {
     run.write('');
-    run.write('why gh-style reads exited 2');
+    run.write('why reads were stale or refused');
     for (const r of reasons) run.write(`${String(r.runs).padStart(6)}  ${r.why.slice(0, 110)}`);
   }
   return 0;

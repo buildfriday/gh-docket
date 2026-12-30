@@ -96,6 +96,7 @@ export async function list(config: Config, run: Run, options: ListOptions): Prom
       const ages = sources.map(s => s.ageMs).filter((a): a is number => a !== null);
       const dataAgeMs = ages.length ? Math.max(...ages) : null;
       run.dataAgeMs = dataAgeMs;
+      run.problems.push(...problems);
       const code = problems.length ? 2 : 0;
       if (options.json) {
         run.write(JSON.stringify({ cards, count: cards.length, columns: matched, problems, dataAgeMs, sync }));

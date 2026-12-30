@@ -208,8 +208,8 @@ export const COMMANDS: CommandHelp[] = [
   },
   {
     name: 'stats', usage: 'gh-docket stats [--days N] [--json]',
-    about: 'The usage log by command: runs, p50 and p95 time, output size, median data age, API calls, stale and failed runs, '
-      + 'then the commonest reasons a gh-style read exited 2.',
+    about: 'The usage log by command: runs, p50 and p95 time, output size, median data age, API calls, then runs that were '
+      + 'stale (answered from old or incomplete data), refused (no answer, sent to gh) or failed, and the commonest reasons for the first two.',
     flags: [
       ['--days N', 'only the last N days'],
       ['--json', 'the same as JSON'],

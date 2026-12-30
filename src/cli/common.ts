@@ -8,26 +8,68 @@ export interface Run {
   bytes: number;
   apiCalls: number;
   dataAgeMs: number | null;
+  /** What kept the answer from being current and whole, or why there was none: the usage log's `why`. */
+  problems: string[];
   /** A sync's outcome and the quota left after it, so the usage log shows a scheduled sync's history. */
   pass?: { stoppedBy: string | null; rest: number | null; graphql: number | null };
 }
 
 export function makeRun(write: (text: string) => void): Run {
   const run: Run = {
-    bytes: 0, apiCalls: 0, dataAgeMs: null,
+    bytes: 0, apiCalls: 0, dataAgeMs: null, problems: [],
     write: (text: string) => { run.bytes += Buffer.byteLength(text) + 1; write(text); },
   };
   return run;
 }
 
-/** why: what sent a gh-style read to exit 2. */
-type UsageEntry = { cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; pass?: Run['pass']; why?: string };
+declare const BUILD_VERSION: string | undefined;
+/** The commit this bundle was built from, so the usage log shows a change's before and after; `source` when run from source. */
+export const VERSION = typeof BUILD_VERSION === 'string' ? BUILD_VERSION : 'source';
 
-export function logUsage(config: Config, entry: UsageEntry): void {
+/**
+ * The coding agent session that ran the command, when its environment names one. An agent started from another's shell
+ * inherits that shell's variables. Codex and Antigravity set their own on top, so Claude Code's is read last.
+ */
+export function callerOf(env: NodeJS.ProcessEnv): { session: string | null; provider: string | null } {
+  const named: Array<[string, string | undefined]> = [
+    ['codex', env.CODEX_THREAD_ID || env.CODEX_SESSION_ID],
+    ['antigravity', env.ANTIGRAVITY_CONVERSATION_ID],
+    ['claude', env.CLAUDE_CODE_SESSION_ID],
+  ];
+  const [provider, session] = named.find(([, id]) => id) ?? [null, null];
+  return { session: session ?? null, provider };
+}
+
+const SECRET_VALUE = /^(?:-[HfF]|--(?:header|field|raw-field|input|since))$/;
+/** The arguments as the log keeps them: header, form and reader-token values left out, 500 characters at most. */
+export function loggedArgs(args: string[]): string {
+  return args.map((a, i) => {
+    if (i > 0 && SECRET_VALUE.test(args[i - 1])) return '…';
+    if (/^-[HfF]./.test(a)) return a.slice(0, 2) + '…';
+    return a.replace(/^(--(?:header|field|raw-field|input|since)=).*/s, '$1…');
+  }).join(' ').slice(0, 500);
+}
+
+/**
+ * How a command ended. `refused`: it printed no answer and sent the caller to gh. `incomplete`: it answered from data that is
+ * old or has a gap, or a sync stopped early.
+ */
+type Outcome = 'call' | 'incomplete' | 'refused' | 'failed';
+interface UsageEntry {
+  cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; event: Outcome;
+  pass?: Run['pass']; why?: string;
+}
+
+export function logUsage(config: Config, args: string[], entry: UsageEntry): void {
   if (!config.usageLog) return;
   try {
     mkdirSync(path.dirname(config.usageLog), { recursive: true });
-    appendFileSync(config.usageLog, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n');
+    const { why, ...rest } = entry;
+    const row = {
+      at: new Date().toISOString(), ...rest, ...(why ? { why: why.slice(0, 300) } : {}),
+      args: loggedArgs(args), ver: VERSION, ...callerOf(process.env), cwd: process.cwd().replaceAll('\\', '/'),
+    };
+    appendFileSync(config.usageLog, JSON.stringify(row) + '\n');
   } catch { /* the log never fails a read */ }
 }
 

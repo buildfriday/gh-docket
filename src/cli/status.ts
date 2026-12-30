@@ -72,6 +72,7 @@ export function status(config: Config, run: Run, json: boolean): number {
     run.dataAgeMs = since(pass?.at);
     // A pass can fail before any source runs (no token, the wrong reader), leaving no source error to count.
     const code = s.errors.length || (pass && !pass.ok) ? 2 : 0;
+    if (code) run.problems.push(pass && !pass.ok ? `last pass: ${pass.error ?? pass.stoppedBy}` : 'a source has an error');
     if (json) { run.write(JSON.stringify(s)); return code; }
     const mb = (b: number) => `${(b / 1048576).toFixed(1)} MB`;
     run.write(`store ${s.store}  WAL ${mb(s.walBytes)}  seq ${s.sequence}`);

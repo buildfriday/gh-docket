@@ -100,6 +100,7 @@ export async function comment(config: Config, run: Run, options: CommentOptions)
   }
   const found = find();
   if (!found) {
+    run.problems.push(refresh ? `comment could not be read: ${refresh.error}` : 'comment is not in the mirror');
     run.write(refresh
       ? `comment ${id} could not be read from GitHub: ${refresh.error}`
       : `comment ${id} is not in the mirror; --refresh reads it from GitHub${repo ? '' : ' (with its URL or --repo)'}`);
@@ -130,6 +131,7 @@ export async function comment(config: Config, run: Run, options: CommentOptions)
       ...(k === 'review_comment' ? { path: row.path, line: row.line, inReplyTo: row.in_reply_to, reviewId: row.review_id } : {}),
       ...(k === 'review' ? { state: row.state, commit: row.commit_oid } : {}),
     };
+    run.problems.push(...problems);
     const code = problems.length ? 2 : 0;
     if (options.json) {
       run.write(JSON.stringify({ comment: out, problems, dataAgeMs, ...(refresh ? { refresh } : {}) }));

@@ -1,6 +1,6 @@
 import { loadConfig } from './config.js';
 import type { Config } from './config.js';
-import { makeRun, logUsage, parseFlags, flag } from './cli/common.js';
+import { makeRun, logUsage, parseFlags, flag, VERSION } from './cli/common.js';
 import type { Run } from './cli/common.js';
 import { status } from './cli/status.js';
 import { syncPass } from './mirror/sync.js';
@@ -118,17 +118,29 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
       return sql(config, run, f.positional.join(' '));
     }
     default:
+      run.problems.push('unknown command');
       run.write(`Unknown command: ${cmd}\n\n${rootHelp(invokedName())}`);
       return 1;
   }
 }
 
+/** A write verb's exit 2 is a refusal it explains; a read's is an answer with a gap, or no answer at all. */
+const outcome = (cmd: string, code: number, bytes: number) => code === 0 ? 'call'
+  : code !== 2 ? 'failed' : isWriteVerb(cmd) || !bytes ? 'refused' : 'incomplete';
+
+/** One usage line for a command answered before it needs its config: help, the version, or advice to use gh. */
+function logEarly(args: string[], cmd: string, exit: number, event: 'call' | 'refused', why?: string): void {
+  try { logUsage(loadConfig(), args, { cmd, ms: 0, bytes: 0, dataAgeMs: null, apiCalls: 0, exit, event, why }); } catch { /* no config, no log */ }
+}
+
 export async function main(args: string[], write = (text: string) => { process.stdout.write(text + '\n'); },
   warn = (text: string) => { process.stderr.write(text + '\n'); }): Promise<number> {
   const compat = isGhRead(args);
+  if (args[0] === '--version') { write(`gh-docket ${VERSION}`); logEarly(args, 'version', 0, 'call'); return 0; }
   // Help never runs the command: `gh-docket owed --help` must not sync.
   const asksHelp = args.includes('--help') || args.includes('-h') || args[0] === 'help';
   if (args.length === 0 || asksHelp) {
+    logEarly(args, 'help', 0, 'call');
     if (compat || args[0] === 'pr' || (args[0] === 'help' && isGhRead(args.slice(1)))) {
       write(ghHelp(invokedName()));
       return 0;
@@ -139,20 +151,20 @@ export async function main(args: string[], write = (text: string) => { process.s
   }
   if (unsupportedRead(args)) {
     warn(`${invokedName()}: unsupported read. Use ${fallback(args)}`);
-    try {
-      logUsage(loadConfig(), { cmd: args[0], ms: 0, bytes: 0, dataAgeMs: null, apiCalls: 0, exit: 2, why: `unsupported ${args.slice(0, 2).join(' ')}` });
-    } catch { /* no config, no log */ }
+    logEarly(args, args[0], 2, 'refused', `unsupported ${args.slice(0, 2).join(' ')}`);
     return 2;
   }
   const shaped = !compat && ghShaped(args, invokedName());
-  if (shaped) { write(shaped); return 1; }
+  if (shaped) {
+    write(shaped);
+    logEarly(args, args[0], 1, 'refused', `gh syntax: ${args.slice(0, 2).join(' ')}`);
+    return 1;
+  }
   const started = performance.now();
   const run = makeRun(write);
   let config: Config | undefined;
   let code = 1;
-  // Why a gh-style read exited 2, for the usage log: the reason a caller was sent to gh.
-  const problems: string[] = [];
-  const keep = (text: string) => { problems.push(text); warn(text); };
+  const keep = (text: string) => { run.problems.push(text); warn(text); };
   try {
     config = loadConfig();
     if (compat) {
@@ -165,15 +177,20 @@ export async function main(args: string[], write = (text: string) => { process.s
       keep(message);
       code = 2;
     } else if (isWriteVerb(args[0])) {
+      run.problems.push(message);
       const { base } = await import('./write/cycle.js');
       run.write(JSON.stringify(base(args[0], null, { message })));
-    } else run.write(`gh-docket: ${message}`);
+    } else {
+      run.problems.push(message);
+      run.write(`gh-docket: ${message}`);
+    }
   } finally {
     if (compat && code === 2) warn(`use ${fallback(args)}`);
-    if (config) logUsage(config, {
+    if (config) logUsage(config, args, {
       cmd: args[0], ms: Math.round(performance.now() - started), bytes: run.bytes, dataAgeMs: run.dataAgeMs,
       apiCalls: run.apiCalls, exit: code, ...(run.pass ? { pass: run.pass } : {}),
-      ...(code === 2 && problems.length ? { why: problems.join(' · ').slice(0, 300) } : {}),
+      event: outcome(args[0], code, run.bytes),
+      ...(code !== 0 && run.problems.length ? { why: run.problems.join(' · ') } : {}),
     });
   }
   return code;

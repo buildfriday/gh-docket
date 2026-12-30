@@ -37,7 +37,7 @@ The write verbs (`ack`, `reply`, `post`) never use this token. They are off unti
 | `syncOnReadMs` | 20000 | Budget for a sync a read starts. |
 | `teamSyncMs` | 60000 | Budget for the sync `owed --team` starts. |
 | `project` | `null` | `{"owner", "number", "statusField"}`: the Projects v2 board whose status field is mirrored. |
-| `usageLog` | next to the store | JSONL, one line per command; a sync's line adds how it stopped and the REST and GraphQL quota left. `gh-docket stats` reads it. `null` turns it off. |
+| `usageLog` | next to the store | JSONL, one line per command: how it ended (`event`: `call`, `incomplete`, `refused` or `failed`) and `why`, its arguments with header, form and reader-token values left out, the build, the working directory, and the coding agent session that ran it when the environment names one. A sync's line adds how it stopped and the REST and GraphQL quota left. The arguments include search text and SQL, so keep the file as private as the store. `gh-docket stats` reads it. `null` turns it off. |
 | `seedDays` | 60 | Where the head feeds start. Older history comes from `gh-docket backfill`. |
 | `defaultRepo` | `null` | `owner/repo` that a bare card number means. |
 | `branchPattern` | `null` | Regex with one group: a PR whose head branch matches links to that card number. |

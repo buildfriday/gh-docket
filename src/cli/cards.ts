@@ -198,12 +198,17 @@ export async function cards(config: Config, run: Run, options: CardsOptions, clo
         await clock.sleep(Math.min(POLL_MS, left));
       }
     }
-  } catch (e) { run.write(`gh-docket cards: ${(e as Error).message}`); return 1; }
+  } catch (e) {
+    run.problems.push((e as Error).message);
+    run.write(`gh-docket cards: ${(e as Error).message}`);
+    return 1;
+  }
   const { shown, data, after, ageMs, problems, token } = result!;
   run.dataAgeMs = ageMs;
   const stale = ageMs === null || ageMs > config.freshnessMs;
   const code = stale || problems.length || data.missing.length ? 2 : 0;
   const missing = data.missing.map(keyOf);
+  run.problems.push(...problems, ...(stale ? ['feeds past the freshness window'] : []), ...missing.map(r => `${r} isn't in the mirror`));
   if (options.json) {
     run.write(JSON.stringify({ cards: shown, missing, problems, token, dataAgeMs: ageMs, stale, delta: after >= 0, sync: sync as SyncReport | null }));
     return code;

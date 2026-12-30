@@ -74,6 +74,7 @@ async function team(config: Config, run: Run, options: { json: boolean; noSync: 
   }).sort((a, b) => (b.oldestAgeMs ?? -1) - (a.oldestAgeMs ?? -1));
   run.dataAgeMs = Math.max(0, ...rows.map(r => r.dataAgeMs ?? 0));
   const incomplete = rows.some(r => !r.complete);
+  run.problems.push(...new Set(rows.flatMap(r => r.problems)));
   if (options.json) {
     run.write(JSON.stringify({ asOf: new Date(now).toISOString(), sync, team: rows }));
     return incomplete ? 2 : 0;
@@ -115,6 +116,7 @@ export async function owed(
   run.dataAgeMs = result.coverage.dataAgeMs;
   const join = localJoin(config.localJoin, [...result.owed, ...result.unknown]);
   const stale = !result.coverage.ok || result.errors.length > 0;
+  run.problems.push(...result.coverage.problems, ...result.errors);
   if (options.json) {
     const withLocal = (i: Item) => ({ id: stableId(i), ...i, local: localFor(join, i) ?? null });
     const withId = (i: Item) => ({ id: stableId(i), ...i });
