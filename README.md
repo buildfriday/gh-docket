@@ -97,7 +97,7 @@ node dist/gh-docket.mjs sync      # the first passes read 60 days of history; re
 node dist/gh-docket.mjs owed
 ```
 
-For a stable command, `node install.mjs --bin ~/.local/bin --apps ~/.local/share/gh-docket --config ~/.config/gh-docket/config.json` runs the tests, builds, copies the bundle into a folder named for the commit, checks that the copy starts and reads the store, then writes `gh-docket` entry points (sh, PowerShell and cmd), and one more set for each `--alias NAME`. Each passes its own name in `GH_DOCKET_NAME`, so the help speaks the name you typed. Rebuilding the checkout afterwards doesn't change the installed command.
+For a stable command, `node install.mjs --bin ~/.local/bin --apps ~/.local/share/gh-docket --config ~/.config/gh-docket/config.json` runs the tests, builds, copies the bundle into a folder named for the commit, checks that the copy starts and reads the store, then writes `gh-docket` entry points (sh, PowerShell and cmd), and one more set for each `--alias NAME`. Each passes its own name in `GH_DOCKET_NAME`, so the help speaks the name you typed. `--copy FILE` also writes the bundle to one fixed path, for a scheduled task that runs as a user who can't read `--apps`. Rebuilding the checkout afterwards doesn't change the installed command.
 
 ## Keep it fresh
 

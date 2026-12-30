@@ -2,9 +2,11 @@
 // for the commit, and point the entry points (sh, PowerShell, cmd) at it. Editing or rebuilding this checkout
 // afterwards never changes the installed command; install again to move it.
 //
-//   node install.mjs [--bin DIR] [--apps DIR] [--config FILE] [--alias NAME ...] [--keep N]
+//   node install.mjs [--bin DIR] [--apps DIR] [--config FILE] [--alias NAME ...] [--keep N] [--copy FILE]
 //
-// Defaults come from install.local.json beside this file (not committed): { bin, apps, config, aliases, keep }.
+// --copy also writes the bundle to one fixed path, replaced by each install, for accounts that can't read apps
+// (a scheduled task under another user). They run it with node and set GH_DOCKET_CONFIG and GH_DOCKET_NAME themselves.
+// Defaults come from install.local.json beside this file (not committed): { bin, apps, config, aliases, keep, copy }.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +20,7 @@ const fail = message => { console.error(`install: ${message}`); process.exit(1);
 const opt = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : local[name]; };
 const slash = p => p && path.resolve(p).replaceAll('\\', '/');
 
-const bin = slash(opt('bin')), apps = slash(opt('apps')), config = slash(opt('config'));
+const bin = slash(opt('bin')), apps = slash(opt('apps')), config = slash(opt('config')), copy = slash(opt('copy'));
 const aliases = [...new Set([...args.flatMap((a, i) => (a === '--alias' ? [args[i + 1]] : [])), ...(local.aliases ?? [])])];
 const keep = Number(opt('keep') ?? 3);
 // A name goes into each entry point's script and is what the help prints, so keep it to a plain command name.
@@ -82,10 +84,18 @@ for (const name of ['gh-docket', ...aliases]) {
   }
 }
 
+if (copy) {
+  // The rename replaces it whole, so a run starting now reads the old bundle or the new one.
+  fs.mkdirSync(path.dirname(copy), { recursive: true });
+  fs.copyFileSync(entry, `${copy}.tmp`);
+  fs.renameSync(`${copy}.tmp`, copy);
+}
+
 // Keep the newest few installs (an entry point can be pointed back at one by hand); older ones go.
 const installs = fs.readdirSync(apps, { withFileTypes: true }).filter(d => d.isDirectory() && d.name !== sha)
   .map(d => ({ name: d.name, at: fs.statSync(`${apps}/${d.name}`).mtimeMs })).sort((a, b) => b.at - a.at);
 for (const old of installs.slice(Math.max(0, keep - 1))) fs.rmSync(`${apps}/${old.name}`, { recursive: true, force: true });
 
 console.log(`installed gh-docket ${sha}: ${entry}`);
+if (copy) console.log(`copy for other accounts: ${copy}`);
 console.log(`entry points in ${bin}: ${['gh-docket', ...aliases].join(', ')} (sh, .ps1, .cmd)`);
