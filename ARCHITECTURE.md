@@ -20,7 +20,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 | `src/mirror/detail.ts` | PR detail over GraphQL: the open-PR scan, thread resolution, detail batches. |
 | `src/mirror/board.ts` | One Projects v2 status field. |
 | `src/mirror/assignments.ts` | Who assigned whom: the issue-events feed and the timeline reads that cover history before it. |
-| `src/mirror/probes.ts`, `probe-phase.ts` | Probes: GETs that owed kinds declare. |
+| `src/mirror/probes.ts`, `probe-phase.ts`, `branch-answers.ts` | Probes: GETs that owed kinds declare. |
 | `src/mirror/reconcile.ts` | A complete read of one thread (`issue --refresh`, `card --refresh`), the only path that marks deleted comments. |
 | `src/mirror/lock.ts` | The cross-process writer lock. |
 | `src/mirror/health.ts` | Whether one source is current, the test owed's coverage and the reads both apply. |
@@ -91,6 +91,8 @@ A partial answer never deletes a stored fact. Only `NOT_FOUND` means a PR is gon
 ### Probes
 
 A probe is a GET an owed kind declares (a branch head, a compare, a comment's reactions) so that the kind itself can stay a local read with no I/O. Probes run during sync, conditional on the stored ETag. The answer is stored with its time, and so is the first valid answer ever seen. A probe names the statuses that count as answers (`ok`) and the fields it reads (`fields`); the rest of the response isn't stored.
+
+GitHub takes seconds over a branch or a compare on a large repo, even to answer 304, and only a branch moving can change either. So a pass reads the repo's branch list once and asks only for the answers whose branches have moved since they were last asked (`branch-answers.ts`). A branch probe that keeps more than `name`, and a compare with a fork, are always asked. The list is checked, not trusted: each pass also asks up to five of the answers it could have settled, longest unasked first, once they are 30 minutes from their last direct answer. If one contradicts the list and the branches still haven't moved on a second read, the repo's probes are all asked directly for an hour, and `status` shows the error on `branch-answers`.
 
 ### Quota and failure
 

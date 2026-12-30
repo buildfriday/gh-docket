@@ -126,9 +126,10 @@ export function computeOwed(m: Mirror, config: Config, loaded: Loaded, who: stri
 }
 
 /** Owed for several people from one snapshot, sharing the reads that don't depend on who is asking. */
-export function computeTeam(m: Mirror, config: Config, loaded: Loaded, people: string[], now = Date.now()): Owed[] {
+export function computeTeam(
+  m: Mirror, config: Config, loaded: Loaded, people: string[], now = Date.now(), memo = new Map<string, unknown>(),
+): Owed[] {
   return m.snapshot(() => {
-    const memo = new Map<string, unknown>();
     return people.map(who => computeIn(m, config, loaded, who, now, memo));
   });
 }

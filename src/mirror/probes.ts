@@ -3,6 +3,7 @@ import type { GitHub } from './github.js';
 import { QuotaError } from './github.js';
 import { stamp } from './feeds.js';
 import { pool } from './pool.js';
+import { BranchAnswers } from './branch-answers.js';
 
 /**
  * A GET a kind needs answered during sync (ancestry, a branch head, reactions), so owed stays a local read.
@@ -36,10 +37,15 @@ export function keep(data: unknown, fields: string[]): unknown {
   return Object.fromEntries(fields.filter(f => f in data).map(f => [f, (data as Record<string, unknown>)[f]]));
 }
 
+/** An answer as the store holds it. */
+const keptText = (probe: Probe, data: unknown): string | null => {
+  const kept = probe.fields ? keep(data, probe.fields) : data;
+  return kept === null || kept === undefined ? null : JSON.stringify(kept);
+};
+
 /** Store one probe's answer, keeping the first successful answer beside the latest. */
 export function storeProbeAnswer(m: Mirror, probe: Probe, answer: { status: number; data: unknown; etag: string | null }, at: string): void {
-  const kept = probe.fields ? keep(answer.data, probe.fields) : answer.data;
-  const data = kept === null || kept === undefined ? null : JSON.stringify(kept);
+  const data = keptText(probe, answer.data);
   m.run(`INSERT INTO probe (key,path,status,data,etag,first_status,first_data,first_at,fetched_at,error) VALUES (?,?,?,?,?,?,?,?,?,NULL)
     ON CONFLICT(key) DO UPDATE SET path=excluded.path, status=excluded.status, data=excluded.data, etag=excluded.etag,
     fetched_at=excluded.fetched_at, error=NULL,
@@ -56,9 +62,10 @@ export function storeProbeAnswer(m: Mirror, probe: Probe, answer: { status: numb
 export async function runProbes(
   m: Mirror, gh: GitHub, probes: Probe[], org: string, deadline: number, max: number,
   maxAgeMs = 10 * 60_000, maxRechecks = 40, concurrency = 6,
-): Promise<{ fetched: number; unchanged: number; errors: number; skipped: number; unanswered: number }> {
+): Promise<{ fetched: number; unchanged: number; settled: number; errors: number; skipped: number; unanswered: number }> {
   // `unanswered` counts skipped probes with no answer at all; a skipped re-check still has its last one.
-  const out = { fetched: 0, unchanged: 0, errors: 0, skipped: 0, unanswered: 0 };
+  // `settled` counts the answers no branch move could have changed, which cost no request of their own.
+  const out = { fetched: 0, unchanged: 0, settled: 0, errors: 0, skipped: 0, unanswered: 0 };
   const prefix = `repos/${org.toLowerCase()}/`;
   const unique = [...new Map(probes.map(p => [p.key, p])).values()];
   // Answered recently with the same question: not asked again this pass. Unanswered questions go first,
@@ -73,6 +80,8 @@ export async function runProbes(
   const storeError = (probe: Probe, message: string, at: string) => m.run(
     'INSERT INTO probe (key,path,error,fetched_at) VALUES (?,?,?,?) ON CONFLICT(key) DO UPDATE SET error=excluded.error',
     probe.key, probe.path, message, at);
+  const branches = await BranchAnswers.read(m, gh, Date.now() < deadline ? due.map(d => d.p).filter(p => p.path.toLowerCase().startsWith(prefix)) : []);
+  out.settled = branches.settled.size;
   let started = 0, rechecks = 0;
   const one = async ({ p: probe, prev }: (typeof due)[number]) => {
     const isNew = unanswered(prev, probe);
@@ -88,6 +97,8 @@ export async function runProbes(
     const at = stamp(Date.now());
     try {
       const r = await gh.get(probe.path, { etag });
+      if (r.status === 304) branches.asked(probe, null);
+      else if ((probe.ok ?? [200]).includes(r.status)) branches.asked(probe, { status: r.status, kept: keptText(probe, r.data) });
       if (r.status === 304) { m.run('UPDATE probe SET fetched_at=?, error=NULL WHERE key=?', at, probe.key); out.unchanged++; return; }
       if (!(probe.ok ?? [200]).includes(r.status)) {
         const message = `HTTP ${r.status}${r.data?.message ? ` ${String(r.data.message).slice(0, 120)}` : ''}`;
@@ -103,6 +114,7 @@ export async function runProbes(
       out.errors++;
     }
   };
-  await pool(due, concurrency, one);
+  await pool(due.filter(d => !branches.settled.has(d.p.key)), concurrency, one);
+  await branches.verify();
   return out;
 }

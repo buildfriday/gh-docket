@@ -12,10 +12,11 @@ export interface Recheck { listed: number; listedLeft: number; probes: number; s
 export const listOf = (who: string | string[] | null | undefined) => (Array.isArray(who) ? who : [who]).filter((w): w is string => !!w);
 
 /** Every probe the kinds declare for these people, by key. */
-function declaredFor(m: Mirror, config: Config, loaded: Loaded, people: string[], log: (line: string) => void): Map<string, Probe> {
+function declaredFor(m: Mirror, config: Config, loaded: Loaded, people: string[], log: (line: string) => void,
+  now = Date.now(), memo?: Map<string, unknown>): Map<string, Probe> {
   const byKey = new Map<string, Probe>();
   for (const who of people) {
-    const q = queryFor(m, config, loaded, who);
+    const q = queryFor(m, config, loaded, who, now, memo);
     for (const k of loaded.kinds) if (k.probes) {
       try { for (const p of k.probes(q)) byKey.set(p.key, p); } catch (e) { log(`probes ${k.id}: ${(e as Error).message}`); }
     }
@@ -33,8 +34,10 @@ export async function recheckDecisive(m: Mirror, gh: GitHub, config: Config, loa
   log: (line: string) => void = () => {}): Promise<Recheck> {
   const listedFor = listOf(who);
   const people = [...new Set([config.owed.who, ...listedFor].filter((w): w is string => !!w).map(w => w.toLowerCase()))];
-  const byKey = declaredFor(m, config, loaded, people, log);
-  const keys = new Set(computeTeam(m, config, loaded, listedFor).flatMap(r => r.evidence.map(e => e.key)));
+  // Nothing is written between the two, so they share the reads.
+  const now = Date.now(), memo = new Map<string, unknown>();
+  const byKey = declaredFor(m, config, loaded, people, log, now, memo);
+  const keys = new Set(computeTeam(m, config, loaded, listedFor, now, memo).flatMap(r => r.evidence.map(e => e.key)));
   const listed: Probe[] = [];
   for (const key of keys) {
     // The declared probe as the kind wrote it: its `ok` says which statuses are answers (a 404 can be one).
@@ -42,7 +45,7 @@ export async function recheckDecisive(m: Mirror, gh: GitHub, config: Config, loa
     if (p) listed.push(p);
   }
   const r = await runProbes(m, gh, listed, config.org, deadline, Math.max(config.maxProbes, listed.length), 60_000, Infinity, 10);
-  return { listed: listed.length, listedLeft: r.skipped, probes: r.fetched + r.unchanged, spent: r.fetched + r.errors };
+  return { listed: listed.length, listedLeft: r.skipped, probes: r.fetched + r.unchanged + r.settled, spent: r.fetched + r.errors };
 }
 
 /**
@@ -91,9 +94,11 @@ export async function probePhase(m: Mirror, gh: GitHub, config: Config, loaded: 
     // A read has just rechecked every answer its list rests on; re-checking the rest is upkeep that only slows
     // it (an answer that becomes decisive is rechecked by the next read). Its rounds ask new questions only.
     const r = await runProbes(m, gh, probes, config.org, options.deadline, budget, undefined, listedFor.length ? 0 : undefined);
-    out.probes += r.fetched + r.unchanged;
+    out.probes += r.fetched + r.unchanged + r.settled;
     budget -= r.fetched + r.unchanged + r.errors;
     out.deferred = r.unanswered;
+    // Only a new answer can name another question, and only an error is worth asking again.
+    if (!r.fetched && !r.errors) break;
   }
   return out;
 }
