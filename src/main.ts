@@ -55,7 +55,7 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
       const { owed } = await import('./cli/owed.js');
       return owed(config, run, {
         who: flag(f, 'who'), json: f.flags.has('json'), noSync: f.flags.has('no-sync'),
-        all: f.flags.has('all'), team: f.flags.has('team'),
+        all: f.flags.has('all'), team: f.flags.has('team'), full: f.flags.has('full'), refs: f.positional,
       });
     }
     case 'card': {

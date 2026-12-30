@@ -10,16 +10,16 @@ import { invokedName } from './help.js';
 import type { Run } from './common.js';
 import { cardProblems, day, milestoneOf, milestonesSeeded, shortRef } from './reads.js';
 
-const clean = (s: string | null | undefined) => (s ?? '')
+export const clean = (s: string | null | undefined) => (s ?? '')
   .replace(/\r/g, '')
   .replace(/<!--[\s\S]*?-->/g, '')
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 /** A clipped body ends with the command that prints it whole. */
-const clip = (s: string, n: number, whole: string) => s.length <= n ? s : `${s.slice(0, n)}… (+${s.length - n} chars: ${whole})`;
-const oneLine = (s: string) => s.replace(/\s+/g, ' ');
+export const clip = (s: string, n: number, whole: string) => s.length <= n ? s : `${s.slice(0, n)}… (+${s.length - n} chars: ${whole})`;
+export const oneLine = (s: string) => s.replace(/\s+/g, ' ');
 /** A body under a heading line: every line indented, so a multi-line body stays inside its PR's section. */
-const indent = (s: string, pad: string) => s.split('\n').map(line => line ? pad + line : line).join('\n');
+export const indent = (s: string, pad: string) => s.split('\n').map(line => line ? pad + line : line).join('\n');
 
 /** Everything about one card (or PR) and the threads linked to it, as one read. */
 export function cardData(m: Mirror, config: Config, repo: string, number: number, after = -1) {
@@ -186,7 +186,7 @@ function cardText(config: Config, data: CardData, after: number, full: boolean, 
 }
 
 /** An agent is shown the first 30,000 characters or so of a command's output, with the middle of anything longer cut out. */
-const TEXT_MAX = 28_000;
+export const TEXT_MAX = 28_000;
 /** However long the rest is, this much of the card's own body stays. */
 const BODY_MIN = 4_000;
 

@@ -3,20 +3,23 @@ export interface CommandHelp { name: string; usage: string; about: string; flags
 
 export const COMMANDS: CommandHelp[] = [
   {
-    name: 'owed', usage: 'gh-docket owed [--who LOGIN] [--team] [--json] [--all] [--no-sync]',
+    name: 'owed', usage: 'gh-docket owed [TARGET...] [--full] [--who LOGIN] [--team] [--json] [--all] [--no-sync]',
     about: 'What people are waiting on us for, grouped by next action, with a coverage line. '
-      + 'An item resting on a GitHub answer older than freshnessMs (five minutes) is marked STALE under it.',
+      + 'An item resting on a GitHub answer older than freshnessMs (five minutes) is marked STALE under it. '
+      + 'With TARGET (the forms card takes), only what is owed on those cards, in full.',
     flags: [
+      ['--full', 'under each item: the whole message it waits on, with a review\'s open comments on the code, the last two things said since, and each PR\'s '
+        + 'decision, head, open threads, reviews and who is asked. The text keeps to 28,000 characters, longest messages clipped first, each naming the read that prints it whole'],
       ['--who LOGIN', 'the person to ask about (default owed.who in config); an agent\'s login means its person'],
       ['--team', 'one line per person on the pack\'s roster, longest wait first: count, oldest age, counts by next action'],
       ['--json', 'items with stable ids, coverage, the evidence ages, the sync report and the local join\'s facts'],
       ['--all', 'the whole backlog, not the newest 8'],
       ['--no-sync', 'answer from the mirror as it is, however old'],
     ],
-    exit: '0 complete and current'
+    exit: '0 complete and current, whether or not a TARGET is on the list (the output says which aren\'t)'
       + ' · 2 a source, or a probe answer the list rests on, is stale or failed, or a kind or pack errored (the output names it)'
-      + ' · 1 no person given and no owed.who, or --team with no roster',
-    example: 'gh-docket owed --who dev-a --json',
+      + ' · 1 no person given and no owed.who, --team with no roster or with a card, or a TARGET that can\'t be parsed',
+    example: 'gh-docket owed --full',
   },
   {
     name: 'card', usage: 'gh-docket card TARGET [--full] [--refresh] [--json] [--since TOKEN] [--no-sync]',
@@ -264,7 +267,7 @@ export function helpFor(c: CommandHelp, name = 'gh-docket'): string {
 
 /** The root help: what you want, and the command for it. Every command dispatch runs has a row. */
 const TASKS: Array<[want: string, command: string]> = [
-  ['Whose move it is: what waits on me', 'owed [--who LOGIN] [--team]'],
+  ['Whose move it is: what waits on me', 'owed [N...] [--full] [--who LOGIN] [--team]'],
   ['One card: PRs, reviews, comments', 'card N [--full]'],
   ['Many cards: state, column, assignees', 'cards N N...'],
   ['Wait until one of those cards changes', 'cards N N... --since TOKEN --wait SEC'],

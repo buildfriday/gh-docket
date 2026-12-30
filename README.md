@@ -21,6 +21,7 @@ review (1)
         Cache the price table  https://github.com/acme/widgets/pull/420
 
 read them from the mirror
+  in full       gh-docket owed --full, or gh-docket owed <number>...: each message whole, what was said since, its PR
   a comment     gh-docket comment <url>
   a whole card  gh-docket card <number>
   every card    gh-docket cards 412 398 405 widgets#420
@@ -35,6 +36,7 @@ The collector and every read use a client that sends GET requests and GraphQL qu
 | Command | What it answers |
 |---|---|
 | `gh-docket owed [--who LOGIN] [--team]` | What a person, or each person on a roster, owes others, grouped by next action. |
+| `gh-docket owed --full`, `gh-docket owed N N…` | The same list, or only those cards, ready to act on: each message whole, a review's open comments on the code, the last things said since, and where each PR stands. |
 | `gh-docket card N` | A card or PR and everything linked to it as one read: body, comments, reviews, open threads, commits, board status and moves, milestone and issue type. A clipped body names the read that prints it whole, and the last line is the `--since` read that shows only what changes next. |
 | `gh-docket cards N N…` | Many cards, one line each: state, column, assignees, milestone, labels, and each linked PR's state, decision, head and open threads. `--since TOKEN --wait SEC` returns when one of them moves; the last line is that read, filled in. |
 | `gh-docket list --status TEXT --assignee none` | The open cards matching every filter given (column, assignee, milestone, label, state, repo, PRs or issues), one line each. Exits 2, naming the source, while a source the list rests on isn't whole. |
@@ -52,7 +54,7 @@ A card is `N` or `#N` in `defaultRepo`, `REPO#N` in the org, `OWNER/REPO#N`, or 
 
 ## GitHub CLI reads
 
-Use the same commands under an installed alias such as `ghx`. These forms read one local snapshot and never sync. A current read writes nothing to stderr, as `gh` doesn't. On exit 2, the age, missing sources and a suggested `gh` command go to stderr. Check the exit code before using stdout. An unsupported field or flag exits 2 without JSON. Stale reads can still produce JSON with exit 2.
+Use the same commands under an installed alias such as `ghx`. These forms read one local snapshot and never sync. A current read writes nothing to stderr, as `gh` doesn't. With `liveReads` set in the [configuration](docs/configuration.md), a read the mirror can't answer runs through `gh` itself. Without it, on exit 2, the age, missing sources and a suggested `gh` command go to stderr. Check the exit code before using stdout. An unsupported field or flag exits 2 without JSON. Stale reads can still produce JSON with exit 2.
 
 ```sh
 gh-docket issue view 42 -R acme/widgets --json title,labels,comments,projectItems
@@ -101,7 +103,7 @@ For a stable command, `node install.mjs --bin ~/.local/bin --apps ~/.local/share
 
 ## Keep it fresh
 
-A read whose mirror is over five minutes old syncs first, capped at 20 seconds. Run `gh-docket sync` on a schedule, more often than that, and reads never wait. A pass takes 20 to 60 seconds on a 25-repo org and costs about 25 GraphQL points and a dozen REST calls, most of them free 304s.
+A read whose mirror is over five minutes old syncs first, capped at 20 seconds. Run `gh-docket sync` on a schedule, more often than that, and reads never wait. A pass takes 10 to 30 seconds on a 25-repo org and costs about 25 GraphQL points and a dozen REST calls, most of them free 304s.
 
 - **Linux and macOS** (cron): `*/4 * * * * gh-docket sync >/dev/null 2>>~/.gh-docket/sync.err`. A systemd timer or a launchd agent with a 240-second interval works the same way.
 - **Windows:** `schedule.ps1`, run from an elevated PowerShell, registers a Task Scheduler task that runs as you whether or not you're logged on (no stored password, no window) and runs it once.
