@@ -99,7 +99,7 @@ export const COMMANDS: CommandHelp[] = [
       + 'rechecking every answer owed.who\'s list rests on. Waits up to 30 s for the writer lock. '
       + 'Runs on a schedule so reads stay under five minutes old; a read runs one itself when the mirror is older.',
     flags: [
-      ['--budget SEC', 'stop after this many seconds (default 60)'],
+      ['--budget SEC', 'stop after this many seconds (default 120)'],
       ['--repo NAMES', 'only these repos, comma-separated, REPO or OWNER/REPO'],
       ['--backfill', 'also walk older history once the head work is done'],
       ['--json', 'the pass report as JSON'],

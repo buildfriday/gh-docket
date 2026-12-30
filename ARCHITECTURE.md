@@ -41,7 +41,7 @@ The design rests on one rule: **a read that can't be sure says so.** Every sourc
 
 ## A sync pass
 
-`syncPass` (`sync.ts`) runs under the lock with a deadline (60 s by default, 20 s for a sync a read starts). Each source records its own success or error, so one failing repo or feed leaves the rest current.
+`syncPass` (`sync.ts`) runs under the lock with a deadline (120 s by default, 20 s for a sync a read starts). Each source records its own success or error, so one failing repo or feed leaves the rest current.
 
 1. **Setup.** Honor a stored `Retry-After`. Read both quotas from `/rate_limit`, confirm `/user` is the configured `reader`, and list the org's repos (hourly). A repo that leaves the listing stops counting.
 2. **Side by side:**
