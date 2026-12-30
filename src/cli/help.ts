@@ -300,7 +300,8 @@ export function ghHelp(name: string): string {
     'updatedAt,closed,closedAt,milestone and issue createdAt,stateReason,issueType. PRs also have id,headRefName,',
     'headRefOid,baseRefName,isDraft,mergedAt,reviewDecision,reviews,reviewRequests,closingIssuesReferences.',
     'REST and nested objects include mirrored fields only. projectItems covers the configured board.',
-    'Mirror only. Age on stderr. Exit 2 with a gh command for unsupported, incomplete or stale reads.',
+    'What the mirror lacks or holds only in part, gh answers when liveReads is set in the config. Without it:',
+    'exit 2, the reason and the gh command on stderr.',
   ].join('\n');
 }
 
@@ -313,8 +314,8 @@ export function rootHelp(name = 'gh-docket'): string {
     ...TASKS.map(([want, command]) => `${want.padEnd(width)}${name} ${command}`),
     '',
     'N: a number, #N, REPO#N, OWNER/REPO#N or a URL. ITEM: an id from owed --json. COMMENT: id or URL.',
-    `gh syntax (mirror only): ${name} issue view N or ${name} pr view N --json FIELDS. See ${name} pr --help.`,
-    'Not in the mirror, so use gh: diffs, CI runs and checks, file contents.',
+    `gh syntax: ${name} issue view N or ${name} pr view N --json FIELDS. See ${name} pr --help.`,
+    `Not in the mirror: diffs, CI runs and checks, file contents. ${name} pr diff N, pr checks N and run view go to gh.`,
     `\`${name} CMD --help\` shows one command. Config: $GH_DOCKET_CONFIG; writes need its write block.`,
     'Exit codes: 0 current and complete · 2 answered, but stale or incomplete (it says what) · 1 error',
   ].join('\n');

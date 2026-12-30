@@ -45,6 +45,8 @@ export interface Config {
   maxProbes: number;
   /** External command for the local join: receives card keys as JSON on stdin, returns JSON keyed by card. */
   localJoin: string[] | null;
+  /** The command that runs GitHub's CLI, such as ["gh"], for gh-style reads the mirror can't answer. Null names the command instead. */
+  liveReads: string[] | null;
   write: WriteConfig | null;
   owed: {
     who: string | null;
@@ -78,7 +80,7 @@ function defaults(storeDir: string): Config {
     org: '', repos: 'all', exclude: [], reader: '', token: { env: 'GH_DOCKET_TOKEN' },
     apiFloor: 2000, backfillReserve: 1500, freshnessMs: 5 * 60_000, syncOnReadMs: 20_000, teamSyncMs: 60_000, project: null,
     usageLog: path.join(storeDir, 'usage.jsonl'),
-    seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null, write: null,
+    seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null, liveReads: null, write: null,
     owed: {
       who: null, agents: {}, bots: [], mentionDays: 30, reviewDays: 90,
       fyiPatterns: [], notReplyPatterns: [], branchNames: [], packs: [], settings: {},
@@ -109,6 +111,9 @@ export function resolveConfig(
   if (write && !(write.as in write.writers)) throw new Error(`write.as (${write.as || 'empty'}) must name one of write.writers`);
   if (write && !write.gates.every(g => Array.isArray(g) && g.length > 0 && g.every(a => typeof a === 'string'))) {
     throw new Error('write.gates holds commands, each an array of strings with the executable first');
+  }
+  if (raw.liveReads && !(Array.isArray(raw.liveReads) && raw.liveReads.length && raw.liveReads.every(a => typeof a === 'string'))) {
+    throw new Error('liveReads holds a command: an array of strings with the executable first');
   }
   return { ...d, ...raw, write, owed: { ...d.owed, ...(raw.owed ?? {}) } } as Config;
 }

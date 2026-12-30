@@ -27,6 +27,8 @@ export function unsupportedRead([cmd, sub, ...args]: string[]) {
     || (cmd === 'issue' && ['list', 'status'].includes(sub))
     || (cmd === 'run' && ['view', 'list', 'watch'].includes(sub))
     || (cmd === 'search' && sub === 'prs')
+    // With words after it, as gh takes it. To search the mirror for the word itself, quote the phrase: search "code review".
+    || (cmd === 'search' && ['code', 'commits', 'repos'].includes(sub) && args.length > 0)
     || (cmd === 'api' && (sub === 'graphql' || args.includes('graphql')));
 }
 

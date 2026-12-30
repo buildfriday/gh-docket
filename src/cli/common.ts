@@ -51,10 +51,10 @@ export function loggedArgs(args: string[]): string {
 }
 
 /**
- * How a command ended. `refused`: it printed no answer and sent the caller to gh. `incomplete`: it answered from data that is
- * old or has a gap, or a sync stopped early.
+ * How a command ended. `passed`: gh answered, for the reason in `why`. `refused`: it printed no answer and named the gh command.
+ * `incomplete`: it answered from data that is old or has a gap, or a sync stopped early.
  */
-type Outcome = 'call' | 'incomplete' | 'refused' | 'failed';
+export type Outcome = 'call' | 'passed' | 'incomplete' | 'refused' | 'failed';
 interface UsageEntry {
   cmd: string; ms: number; bytes: number; dataAgeMs: number | null; apiCalls: number; exit: number; event: Outcome;
   pass?: Run['pass']; why?: string;

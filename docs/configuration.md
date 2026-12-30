@@ -37,12 +37,13 @@ The write verbs (`ack`, `reply`, `post`) never use this token. They are off unti
 | `syncOnReadMs` | 20000 | Budget for a sync a read starts. |
 | `teamSyncMs` | 60000 | Budget for the sync `owed --team` starts. |
 | `project` | `null` | `{"owner", "number", "statusField"}`: the Projects v2 board whose status field is mirrored. |
-| `usageLog` | next to the store | JSONL, one line per command: how it ended (`event`: `call`, `incomplete`, `refused` or `failed`) and `why`, its arguments with header, form and reader-token values left out, the build, the working directory, and the coding agent session that ran it when the environment names one. A sync's line adds how it stopped and the REST and GraphQL quota left. The arguments include search text and SQL, so keep the file as private as the store. `gh-docket stats` reads it. `null` turns it off. |
+| `usageLog` | next to the store | JSONL, one line per command: how it ended (`event`: `call`, `passed` to gh, `incomplete`, `refused` or `failed`) and `why`, its arguments with header, form and reader-token values left out, the build, the working directory, and the coding agent session that ran it when the environment names one. A sync's line adds how it stopped and the REST and GraphQL quota left. The arguments include search text and SQL, so keep the file as private as the store. `gh-docket stats` reads it. `null` turns it off. |
 | `seedDays` | 60 | Where the head feeds start. Older history comes from `gh-docket backfill`. |
 | `defaultRepo` | `null` | `owner/repo` that a bare card number means. |
 | `branchPattern` | `null` | Regex with one group: a PR whose head branch matches links to that card number. |
 | `maxProbes` | 80 | Probe GETs one pass may spend on declared probes. The owed recheck may go past it. |
 | `localJoin` | `null` | Command for facts only this machine knows (`docs/packs.md`). |
+| `liveReads` | `null` | The command that runs GitHub's CLI, such as `["gh"]`. When the mirror can't answer a gh-style read, or its data is old, gh-docket runs that read through it, with the caller's own gh login, and returns gh's output and exit code. It never runs a command that could write. `null`: exit 2 and name the command. |
 | `write` | `null` | Turns the write verbs on: `{"as", "writers", "gates"}`. Off while `null`. |
 | `write.as` | (required in `write`) | The writer used without `--as`; one of `write.writers`. |
 | `write.writers` | (required in `write`) | `{"login": tokenSource}`: each login gh-docket may write as and where its token comes from, in the same forms as `token`. A write refuses unless `/user` with that token returns that login. |

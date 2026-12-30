@@ -1,12 +1,13 @@
 import { loadConfig } from './config.js';
 import type { Config } from './config.js';
 import { makeRun, logUsage, parseFlags, flag, VERSION } from './cli/common.js';
-import type { Run } from './cli/common.js';
+import type { Outcome, Run } from './cli/common.js';
 import { status } from './cli/status.js';
 import { syncPass } from './mirror/sync.js';
 import type { SyncReport } from './mirror/sync.js';
 import { COMMANDS, helpFor, rootHelp, invokedName, ghHelp } from './cli/help.js';
 import { fallback, ghShaped, isGhRead, unsupportedRead } from './cli/gh-shaped.js';
+import { aimed, isLiveRead, runGh } from './cli/gh-live.js';
 
 const isWriteVerb = (cmd: string): cmd is 'ack' | 'reply' | 'post' => cmd === 'ack' || cmd === 'reply' || cmd === 'post';
 
@@ -124,35 +125,71 @@ async function dispatch(config: Config, args: string[], run: Run): Promise<numbe
   }
 }
 
-/** A write verb's exit 2 is a refusal it explains; a read's is an answer with a gap, or no answer at all. */
-const outcome = (cmd: string, code: number, bytes: number) => code === 0 ? 'call'
-  : code !== 2 ? 'failed' : isWriteVerb(cmd) || !bytes ? 'refused' : 'incomplete';
+/** A native command's outcome. A write verb's exit 2 is a refusal it explains; a read's is an answer with a gap. */
+const outcome = (cmd: string, code: number): Outcome => code === 0 ? 'call' : code !== 2 ? 'failed' : isWriteVerb(cmd) ? 'refused' : 'incomplete';
 
 /** One usage line for a command answered before it needs its config: help, the version, or advice to use gh. */
 function logEarly(args: string[], cmd: string, exit: number, event: 'call' | 'refused', why?: string): void {
   try { logUsage(loadConfig(), args, { cmd, ms: 0, bytes: 0, dataAgeMs: null, apiCalls: 0, exit, event, why }); } catch { /* no config, no log */ }
 }
 
+/**
+ * A gh-style read. The mirror answers when what it holds is current and whole. Otherwise gh itself answers, when liveReads
+ * names it and the arguments can only read. Failing that, the mirror's older or partial answer if there is one, the reason,
+ * and the gh command to run. gh's answer comes with no note: exit 0 means current data either way.
+ */
+async function ghStyle(
+  config: Config, args: string[], run: Run, warn: (text: string) => void, raw: (chunk: Buffer) => void,
+): Promise<{ code: number; event: 'call' | 'passed' | 'incomplete' | 'refused' }> {
+  const mirrored = isGhRead(args);
+  let output: string | undefined;
+  if (mirrored) {
+    try {
+      const { ghRead } = await import('./cli/gh-read.js');
+      const answer = ghRead(config, args);
+      output = answer.output;
+      run.dataAgeMs = answer.ageMs;
+      run.problems.push(...answer.problems);
+    } catch (e) { run.problems.push(e instanceof Error ? e.message : String(e)); }
+    if (!run.problems.length) {
+      if (output !== undefined) run.write(output);
+      return { code: 0, event: 'call' };
+    }
+  } else run.problems.push(`unsupported ${args.slice(0, 2).join(' ')}`);
+  if (config.liveReads && isLiveRead(args)) {
+    const at = aimed(args, config.org, config.defaultRepo);
+    const live = await runGh(config.liveReads, at.args, at.repo, raw);
+    run.bytes += live?.bytes ?? 0;
+    if (live && (live.code === 0 || live.bytes || output === undefined)) {
+      run.dataAgeMs = null;
+      return { code: live.code, event: 'passed' };
+    }
+  }
+  if (!mirrored) warn(`${invokedName()}: unsupported read. Use ${fallback(args)}`);
+  else {
+    if (output !== undefined) run.write(output);
+    for (const problem of run.problems) warn(problem);
+    warn(`use ${fallback(args)}`);
+  }
+  return { code: 2, event: output === undefined ? 'refused' : 'incomplete' };
+}
+
 export async function main(args: string[], write = (text: string) => { process.stdout.write(text + '\n'); },
-  warn = (text: string) => { process.stderr.write(text + '\n'); }): Promise<number> {
-  const compat = isGhRead(args);
+  warn = (text: string) => { process.stderr.write(text + '\n'); },
+  raw = (chunk: Buffer) => { process.stdout.write(chunk); }): Promise<number> {
+  const compat = isGhRead(args) || unsupportedRead(args) || isLiveRead(args);
   if (args[0] === '--version') { write(`gh-docket ${VERSION}`); logEarly(args, 'version', 0, 'call'); return 0; }
   // Help never runs the command: `gh-docket owed --help` must not sync.
   const asksHelp = args.includes('--help') || args.includes('-h') || args[0] === 'help';
   if (args.length === 0 || asksHelp) {
     logEarly(args, 'help', 0, 'call');
-    if (compat || args[0] === 'pr' || (args[0] === 'help' && isGhRead(args.slice(1)))) {
+    if (isGhRead(args) || args[0] === 'pr' || (args[0] === 'help' && isGhRead(args.slice(1)))) {
       write(ghHelp(invokedName()));
       return 0;
     }
     const named = COMMANDS.find(c => c.name === (args[0] === 'help' ? args[1] : args[0]));
     write(named ? helpFor(named, invokedName()) : rootHelp(invokedName()));
     return 0;
-  }
-  if (unsupportedRead(args)) {
-    warn(`${invokedName()}: unsupported read. Use ${fallback(args)}`);
-    logEarly(args, args[0], 2, 'refused', `unsupported ${args.slice(0, 2).join(' ')}`);
-    return 2;
   }
   const shaped = !compat && ghShaped(args, invokedName());
   if (shaped) {
@@ -164,17 +201,16 @@ export async function main(args: string[], write = (text: string) => { process.s
   const run = makeRun(write);
   let config: Config | undefined;
   let code = 1;
-  const keep = (text: string) => { run.problems.push(text); warn(text); };
+  let event: Outcome | undefined;
   try {
     config = loadConfig();
-    if (compat) {
-      const { ghRead } = await import('./cli/gh-read.js');
-      code = ghRead(config, args, run, keep);
-    } else code = await dispatch(config, args, run);
+    if (compat) ({ code, event } = await ghStyle(config, args, run, warn, raw));
+    else code = await dispatch(config, args, run);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     if (compat) {
-      keep(message);
+      warn(message);
+      warn(`use ${fallback(args)}`);
       code = 2;
     } else if (isWriteVerb(args[0])) {
       run.problems.push(message);
@@ -185,12 +221,11 @@ export async function main(args: string[], write = (text: string) => { process.s
       run.write(`gh-docket: ${message}`);
     }
   } finally {
-    if (compat && code === 2) warn(`use ${fallback(args)}`);
     if (config) logUsage(config, args, {
       cmd: args[0], ms: Math.round(performance.now() - started), bytes: run.bytes, dataAgeMs: run.dataAgeMs,
       apiCalls: run.apiCalls, exit: code, ...(run.pass ? { pass: run.pass } : {}),
-      event: outcome(args[0], code, run.bytes),
-      ...(code !== 0 && run.problems.length ? { why: run.problems.join(' · ') } : {}),
+      event: event ?? outcome(args[0], code),
+      ...((code !== 0 || event === 'passed') && run.problems.length ? { why: run.problems.join(' · ') } : {}),
     });
   }
   return code;

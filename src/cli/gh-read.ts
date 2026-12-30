@@ -1,7 +1,7 @@
 import { parseArgs } from 'node:util';
 import type { Config } from '../config.js';
 import { Mirror } from '../mirror/store.js';
-import { age, type Run } from './common.js';
+import { age } from './common.js';
 import { type Coverage, GhRead, outputFlags, projection, requestedFields, viewFields } from './gh-data.js';
 import { prList, searchIssues } from './gh-list.js';
 import { parseTarget } from './tokens.js';
@@ -43,18 +43,18 @@ function snapshot(config: Config, args: string[]) {
   } finally { m.close(); }
 }
 
-/** No implicit sync. A fallback is advice for the caller, never a subprocess running gh. */
-export function ghRead(config: Config, args: string[], run: Run, warn: (text: string) => void): number {
+/**
+ * One gh-style read from the mirror, which never syncs. `problems` is empty when the answer is current and whole; otherwise it
+ * starts with the data's age, and the caller decides between this output and gh.
+ */
+export function ghRead(config: Config, args: string[]): { output?: string; problems: string[]; ageMs: number | null } {
   const answer = snapshot(config, args);
-  run.dataAgeMs = answer.ageMs;
   const output = answer.jq === undefined ? answer.text ?? JSON.stringify(answer.data)
     : filterJson(answer.jq, answer.fields, answer.pages ?? [answer.data]);
-  if (output !== undefined && answer.text !== '') run.write(output);
-  // A current read writes nothing to stderr, as gh doesn't: a harness that merges stderr into stdout would otherwise
-  // hand its caller JSON with a trailing line that doesn't parse.
-  if (!answer.problems.length) return 0;
-  const freshness = answer.ageMs === null ? 'data age unknown' : `data ${age(answer.ageMs)} old`;
-  warn(freshness + (answer.note ? ' · ' + answer.note : ''));
-  warn(answer.problems.join(' · '));
-  return 2;
+  const { ageMs, problems } = answer;
+  if (problems.length) {
+    const freshness = ageMs === null ? 'data age unknown' : `data ${age(ageMs)} old`;
+    problems.unshift(freshness + (answer.note ? ' · ' + answer.note : ''));
+  }
+  return { ...(output !== undefined && answer.text !== '' ? { output } : {}), problems, ageMs };
 }
