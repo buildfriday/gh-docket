@@ -77,6 +77,31 @@ it('card --since shows a reply in an open review thread that was already shown',
   expect(pr.openThreads.map(t => [t.comments, t.last?.author])).toEqual([[2, 'dev-a']]);
 });
 
+// 30,000 characters is where Claude Code starts cutting the middle out of a command's output.
+it('keeps a card whose body and comments run long to what an agent is shown, newest comments first, and names the read for the rest', async () => {
+  const { config, m } = fixture();
+  fresh(m);
+  const comment = (id: number, size: number) => m.run(`INSERT INTO comment (id, repo, number, author, body, created_at, updated_at, html_url, seq) VALUES (?,?,5,'rev-b',?,?,?,'u',?)`,
+    id, REPO, `note ${id} ${'c'.repeat(size)}`, ago(1_000_000 - id * 1000), ago(1_000_000 - id * 1000), m.next());
+  for (let id = 1; id <= 12; id++) comment(id, 1400);
+  m.run('UPDATE thread SET body=? WHERE number=5', 'b'.repeat(60_000));
+  const long = (await cardText(config, {})).text;
+  expect(long.length).toBeLessThanOrEqual(28_000);
+  expect(long).toContain('issue view 5 -R acme/widgets --json body --jq .body');
+  for (const id of [1, 12]) expect(long).toContain(`note ${id} `);
+  expect(long).toContain('--since ');
+
+  // Too much even with the body at its shortest: the oldest comments go, and the count says so.
+  for (let n = 100; n < 160; n++) m.run(`INSERT INTO thread_label VALUES (?,5,?)`, REPO, `${n}${'l'.repeat(200)}`);
+  const longer = (await cardText(config, {})).text;
+  expect(longer.length).toBeLessThanOrEqual(28_000);
+  expect(longer).toContain('note 12 ');
+  expect(longer).not.toContain('note 1 ');
+  expect(longer).toMatch(/comments \(last \d of 12\)/);
+  expect((await cardText(config, { full: true })).text.length).toBeGreaterThan(80_000);
+  m.close();
+});
+
 it('card --full prints every comment, review and review-thread body whole; without it, the last 12 comments, clipped, each clip naming the read that prints it whole', async () => {
   const { config, m } = fixture();
   const long = (end: string) => `${'x'.repeat(1990)} ${end}`;
