@@ -23,8 +23,8 @@ export interface Config {
   reader: string;
   token: TokenSource;
   /**
-   * Another login to read whether each PR's checks pass, and nothing else. GitHub gives a fine-grained token no way to
-   * read checks, so with one as `token` they show as unknown until this names a login whose token can.
+   * Another token to read whether each PR's checks pass and what conflicts, and nothing else. GitHub gives a fine-grained
+   * token no way to read checks, so with one as `token` they show as unknown until this names a token that can.
    */
   checks: { reader: string; token: TokenSource } | null;
   /** Stop a pass when REST or GraphQL remaining drops below this. Leaves the rest for other users of the token. */

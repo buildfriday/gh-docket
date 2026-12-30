@@ -15,7 +15,7 @@ A minimal config:
 
 ## The token
 
-The collector and every read only read, so give `token` a read-only token. It needs read access to the org's repositories (issues, pull requests, and contents for the branch and compare probes packs use) and, if you mirror a board, to that project. With a classic token that is `repo`, `read:org` and `read:project`. GitHub gives a fine-grained token [no way to read checks](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens), so with one, whether a PR's checks pass shows as unknown until [`checks`](#keys) names a login whose token can. `reader` must be the token's own login: gh-docket checks `/user` before every pass and reads nothing if it differs.
+The collector and every read only read, so give `token` a read-only token. It needs read access to the org's repositories (issues, pull requests, and contents for the branch and compare probes packs use) and, if you mirror a board, to that project. With a classic token that is `repo`, `read:org` and `read:project`. GitHub gives a fine-grained token [no way to read checks](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens), so with one, whether a PR's checks pass shows as unknown until [`checks`](#keys) names a token that can: a classic one with `repo`. `reader` must be the token's own login: gh-docket checks `/user` before every pass and reads nothing if it differs.
 
 The token is shared with anything else that uses the same account. `apiFloor` is what each pass leaves for them.
 
@@ -31,7 +31,7 @@ The write verbs (`ack`, `reply`, `post`) never use this token. They are off unti
 | `exclude` | `[]` | Repos never mirrored, even when listed. |
 | `reader` | (required) | The login `/user` must return before any pass reads. |
 | `token` | `{"env": "GH_DOCKET_TOKEN"}` | Where the token comes from: `{"file"}` (plain text, or JSON read at `field`, default `value`), `{"env"}`, or `{"command": [...]}` (its stdout, 15 s at most). Never argv. |
-| `checks` | `null` | `{"reader", "token"}`: another login, used only to read whether each PR's checks pass and what conflicts, for when `token` is a fine-grained one. `token` takes the same forms, and `/user` must return `reader`. Its quota is its own, with the same `apiFloor`; when it can't read, the rest of the pass stands. |
+| `checks` | `null` | `{"reader", "token"}`: another token, used only to read whether each PR's checks pass and what conflicts, for when `token` is a fine-grained one. `token` takes the same forms, and `/user` must return `reader`, which can be the same login. GitHub counts quota per account, so the same login's two tokens share one. When it can't read, the rest of the pass stands. |
 | `apiFloor` | 2000 | Quota a pass leaves for everyone else on the token. |
 | `backfillReserve` | 1500 | How far above `apiFloor` a backfill pass stops. |
 | `freshnessMs` | 300000 | A read older than this syncs first. Probe answers older than this are stale, and so is a `gh-docket issue` answer. |
