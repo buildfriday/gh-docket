@@ -14,6 +14,8 @@ it('refuses a config key it does not read, at the top and under owed', () => {
   expect(() => resolveConfig({ write: { as: 'agent-b', writers, gates: [] } } as never)).toThrow('write.as (agent-b) must name one of write.writers');
   expect(() => resolveConfig({ write: { as: 'agent-a', writers, gates: ['node g.mjs'] } } as never)).toThrow('write.gates holds commands');
   expect(resolveConfig({}).write).toBeNull();
+  expect(() => resolveConfig({ checks: { reader: 'dev-a', token: { env: 'X' }, login: 'dev-a' } } as never)).toThrow('Unknown gh-docket config key: checks.login');
+  expect(() => resolveConfig({ checks: { reader: 'dev-a' } } as never)).toThrow('checks needs reader');
 });
 
 const configured = process.env.GH_DOCKET_CONFIG;

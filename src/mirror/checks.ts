@@ -16,11 +16,14 @@ const PAGE = { fields: 'number headRefOid mergeable statusCheckRollup { state }'
 /**
  * `checks` is the state of the head's checks as a whole (SUCCESS, FAILURE, ERROR, PENDING, EXPECTED), or NONE when it has
  * none. `mergeable` is MERGEABLE or CONFLICTING. Null means not known: GitHub is still working mergeability out, as it
- * does for every PR into a branch that just moved, or the field failed. It never means passing or clean.
+ * does for every PR into a branch that just moved, or the field failed. It never means passing or clean. `error` is the
+ * first field that failed: a token GitHub doesn't let read checks fails on every PR, with everything else answered.
  */
-export async function readChecks(gh: GitHub, repo: string): Promise<PrChecks[]> {
+export async function readChecks(gh: GitHub, repo: string): Promise<{ rows: PrChecks[]; error: string | null }> {
   const rows = new Map<number, PrChecks>();
+  let error: string | null = null;
   await walkOpen(gh, repo, PAGE, (nodes, errors) => {
+    if (errors.length) error ??= String(errors[0]?.message ?? 'field error').slice(0, 200);
     // A field that failed comes back null, as a head with no checks does. Only its error tells them apart.
     const failed = (i: number, field: string) => errors.some(e => !Array.isArray(e.path) || (e.path[3] === i && e.path[4] === field));
     nodes.forEach((n, i) => {
@@ -31,7 +34,7 @@ export async function readChecks(gh: GitHub, repo: string): Promise<PrChecks[]> 
       });
     });
   });
-  return [...rows.values()];
+  return { rows: [...rows.values()], error };
 }
 
 /**

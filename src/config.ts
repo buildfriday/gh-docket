@@ -22,6 +22,11 @@ export interface Config {
   /** The login GitHub's /user must return before any read is published. */
   reader: string;
   token: TokenSource;
+  /**
+   * Another login to read whether each PR's checks pass, and nothing else. GitHub gives a fine-grained token no way to
+   * read checks, so with one as `token` they show as unknown until this names a login whose token can.
+   */
+  checks: { reader: string; token: TokenSource } | null;
   /** Stop a pass when REST or GraphQL remaining drops below this. Leaves the rest for other users of the token. */
   apiFloor: number;
   /** A backfill pass stops this far above apiFloor, so reads that sync on demand still have quota. */
@@ -77,7 +82,7 @@ const CONFIG_DOCS = 'https://github.com/buildfriday/gh-docket/blob/main/docs/con
 function defaults(storeDir: string): Config {
   return {
     store: path.join(storeDir, 'github.sqlite'),
-    org: '', repos: 'all', exclude: [], reader: '', token: { env: 'GH_DOCKET_TOKEN' },
+    org: '', repos: 'all', exclude: [], reader: '', token: { env: 'GH_DOCKET_TOKEN' }, checks: null,
     apiFloor: 2000, backfillReserve: 1500, freshnessMs: 5 * 60_000, syncOnReadMs: 20_000, teamSyncMs: 60_000, project: null,
     usageLog: path.join(storeDir, 'usage.jsonl'),
     seedDays: 60, defaultRepo: null, branchPattern: null, maxProbes: 80, localJoin: null, liveReads: null, write: null,
@@ -104,7 +109,8 @@ export function resolveConfig(
   const unknownOwed = Object.keys(raw.owed ?? {}).filter(k => !(k in d.owed)).map(k => `owed.${k}`);
   const writeKeys = ['as', 'writers', 'gates'];
   const unknownWrite = raw.write ? Object.keys(raw.write).filter(k => !writeKeys.includes(k)).map(k => `write.${k}`) : [];
-  const unknown = [...Object.keys(raw).filter(k => !(k in d)), ...unknownOwed, ...unknownWrite];
+  const unknownChecks = Object.keys(raw.checks ?? {}).filter(k => k !== 'reader' && k !== 'token').map(k => `checks.${k}`);
+  const unknown = [...Object.keys(raw).filter(k => !(k in d)), ...unknownOwed, ...unknownWrite, ...unknownChecks];
   if (unknown.length) throw new Error(`Unknown gh-docket config key${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`);
   const write: WriteConfig | null = raw.write
     ? { as: raw.write.as ?? '', writers: raw.write.writers ?? {}, gates: raw.write.gates ?? [] } : null;
@@ -112,6 +118,7 @@ export function resolveConfig(
   if (write && !write.gates.every(g => Array.isArray(g) && g.length > 0 && g.every(a => typeof a === 'string'))) {
     throw new Error('write.gates holds commands, each an array of strings with the executable first');
   }
+  if (raw.checks && !(raw.checks.reader && raw.checks.token)) throw new Error('checks needs reader (a login) and token (where its token comes from)');
   if (raw.liveReads && !(Array.isArray(raw.liveReads) && raw.liveReads.length && raw.liveReads.every(a => typeof a === 'string'))) {
     throw new Error('liveReads holds a command: an array of strings with the executable first');
   }

@@ -170,6 +170,8 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
   // A backfill-only pass stops backfillReserve above the floor, leaving quota for reads.
   const floor = config.apiFloor + (options.head === false ? config.backfillReserve : 0);
   const gh = new GitHub({ token: config.token, reader: config.reader, floor, fetch: options.fetch, signal: controller.signal });
+  const checksGh = config.checks
+    ? new GitHub({ ...config.checks, floor: config.apiFloor, fetch: options.fetch, signal: controller.signal }) : gh;
   try {
     m = Mirror.writer(config.store);
     if (options.skipIfFreshMs !== undefined && !options.probesOnly) {
@@ -325,19 +327,24 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
           };
           // Checks and mergeability are read beside the scan and stored after it, when a PR opened or pushed to since the
           // last pass has its row. Their failure is their own: the scan and detail stand without them.
+          let confirmed: Promise<void> | undefined;
           const withChecks = async (repo: string) => {
             if (Date.now() >= deadline || unreadable.has(repo)) return;
-            const reading = readChecks(gh, repo).catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
+            const reading = (async () => {
+              if (checksGh !== gh) await (confirmed ??= checksGh.limits().then(() => checksGh.verify()));
+              return readChecks(checksGh, repo);
+            })().catch((e: unknown) => e instanceof Error ? e : new Error(String(e)));
             await scanAndDetail(repo);
             const read = await reading;
-            if (read instanceof QuotaError) throw read;
+            // Another login's quota running out stops this read, not the pass.
+            if (read instanceof QuotaError && checksGh === gh) throw read;
             if (read instanceof Error) {
               recordError(m!, `checks:${repo}`, read);
               forgetOldChecks(m!, repo);
               log(`checks:${repo}: ${read.message}`);
             } else {
-              storeChecks(m!, repo, read);
-              recordRun(m!, `checks:${repo}`, read.length, null);
+              storeChecks(m!, repo, read.rows);
+              recordRun(m!, `checks:${repo}`, read.rows.length, read.error);
             }
           };
           // The thread check writes to the store: wait for it even when a scan fails.
@@ -476,7 +483,7 @@ export async function syncPass(config: Config, options: SyncOptions): Promise<Sy
     } else { report.stoppedBy = 'error'; report.error = e instanceof Error ? e.message : 'sync failed'; }
   } finally {
     clearTimeout(timer);
-    report.apiCalls = gh.calls; report.rest = gh.rest.remaining; report.graphql = gh.graphqlLimit.remaining;
+    report.apiCalls = gh.calls + (checksGh === gh ? 0 : checksGh.calls); report.rest = gh.rest.remaining; report.graphql = gh.graphqlLimit.remaining;
     report.elapsedMs = Date.now() - started;
     try { m?.setMeta('last_pass', JSON.stringify({ at: now(), ...report })); } catch { /* best effort */ }
     m?.close();
